@@ -176,6 +176,13 @@ public class GameTypeVolumeEntity
 
     public bool Required { get; set; } = true;
 
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// Determines whether the path is treated as a directory mount or single-file bind.
+    /// </summary>
+    [MaxLength(20)]
+    public string TargetType { get; set; } = "Auto";
+
     [ForeignKey(nameof(GameTypeRevisionId))]
     public virtual GameTypeRevisionEntity GameTypeRevision { get; set; } = null!;
 }
@@ -379,6 +386,12 @@ public class GameServerVolumeEntity
     public string? DriverOptionsJson { get; set; }
 
     public bool IsProvisioned { get; set; }
+
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// </summary>
+    [MaxLength(20)]
+    public string TargetType { get; set; } = "Auto";
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

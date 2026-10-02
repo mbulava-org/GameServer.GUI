@@ -735,6 +735,7 @@ public sealed class GameServerValidationService
                 ContainerPath = volume.ContainerPath,
                 MountType = volume.MountType.ToString().ToLowerInvariant(),
                 ReadOnly = volume.ReadOnly,
+                TargetType = volume.TargetType,
                 DriverOptionsJson = volume.DriverOptionsJson,
                 OwnerUid = resolution.Provisioning.OwnerUid,
                 OwnerGid = resolution.Provisioning.OwnerGid,
@@ -801,19 +802,30 @@ public sealed class GameServerValidationService
                 continue;
             }
 
-            int? resolvedPort = webHost.ContainerPort;
+            int? resolvedPort = null;
             if (!string.IsNullOrWhiteSpace(webHost.ContainerPortVariable))
             {
-                if (!effectiveSettings.TryGetValue(webHost.ContainerPortVariable, out var configuredValue)
-                    || !int.TryParse(configuredValue, out var parsedPort)
-                    || parsedPort <= 0
-                    || parsedPort > 65535)
+                if (effectiveSettings.TryGetValue(webHost.ContainerPortVariable, out var configuredValue)
+                    && int.TryParse(configuredValue, out var parsedPort)
+                    && parsedPort > 0
+                    && parsedPort <= 65535)
+                {
+                    resolvedPort = parsedPort;
+                }
+                else if (webHost.ContainerPort.HasValue && webHost.ContainerPort.Value > 0 && webHost.ContainerPort.Value <= 65535)
+                {
+                    // Fall back to static ContainerPort if setting variable is not yet populated or invalid
+                    resolvedPort = webHost.ContainerPort.Value;
+                }
+                else
                 {
                     issues.Add(CreateIssue("WebHostPortInvalid", $"Web Host '{webHost.Name}' requires a valid port from setting '{webHost.ContainerPortVariable}'.", $"webHosts:{webHost.Name}"));
                     continue;
                 }
-
-                resolvedPort = parsedPort;
+            }
+            else
+            {
+                resolvedPort = webHost.ContainerPort;
             }
 
             if (!resolvedPort.HasValue)

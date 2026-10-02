@@ -241,6 +241,7 @@ namespace GameServer.API
                 builder.Services.AddScoped<ServicesV2.IVolumeSetupResolver, ServicesV2.VolumeSetupResolver>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.VolumeMountTypeHandler>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.NfsMountTypeHandler>();
+                builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.GlusterFsMountTypeHandler>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandlerFactory, ServicesV2.MountTypeHandlers.MountTypeHandlerFactory>();
                 builder.Services.AddScoped<ServicesV2.IGameServerFilesService, ServicesV2.GameServerFilesService>();
                 builder.Services.AddScoped<ServicesV2.IGameServerBackupService, ServicesV2.GameServerBackupService>();

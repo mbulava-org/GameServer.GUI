@@ -23,6 +23,7 @@ namespace GameServer.Docker.Agent.Services
         private string? _agentUrl;
         private bool _isManagerNode;
         private bool _primaryServiceShutdownInProgress;
+        private readonly Dictionary<string, string> _nodeLabels = new(StringComparer.OrdinalIgnoreCase);
 
         public AgentRegistrationService(
             IDockerClient dockerClient,
@@ -180,6 +181,48 @@ namespace GameServer.Docker.Agent.Services
 
                 // Detect if this node is a Swarm manager
                 _isManagerNode = info.Swarm?.ControlAvailable ?? false;
+
+                _nodeLabels.Clear();
+                if (info.Labels != null)
+                {
+                    foreach (var label in info.Labels)
+                    {
+                        var parts = label.Split('=', 2);
+                        if (parts.Length == 2)
+                        {
+                            _nodeLabels[parts[0].Trim()] = parts[1].Trim();
+                        }
+                        else if (parts.Length == 1 && !string.IsNullOrWhiteSpace(parts[0]))
+                        {
+                            _nodeLabels[parts[0].Trim()] = string.Empty;
+                        }
+                    }
+                }
+
+                if (_isManagerNode && !string.IsNullOrWhiteSpace(_nodeId))
+                {
+                    try
+                    {
+                        var node = await _dockerClient.Swarm.InspectNodeAsync(_nodeId, cancellationToken);
+                        if (node?.Spec?.Labels != null)
+                        {
+                            foreach (var (k, v) in node.Spec.Labels)
+                            {
+                                _nodeLabels[k] = v;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "Could not inspect swarm node {NodeId} for labels", _nodeId);
+                    }
+                }
+
+                var glusterGroup = Environment.GetEnvironmentVariable("GLUSTERFS_GROUP");
+                if (!string.IsNullOrWhiteSpace(glusterGroup))
+                {
+                    _nodeLabels["glusterfs"] = glusterGroup.Trim();
+                }
 
                 // ===== AGENT URL CONFIGURATION =====
                 // CRITICAL: The Primary Service reaches the agent across the shared overlay
@@ -356,7 +399,8 @@ namespace GameServer.Docker.Agent.Services
                 InternalUrl = _agentUrl,
                 Capabilities = capabilities,
                 RegisteredAt = DateTime.UtcNow,
-                IsManagerNode = _isManagerNode
+                IsManagerNode = _isManagerNode,
+                NodeLabels = _nodeLabels
             };
 
             await _hubConnection!.InvokeAsync("RegisterAgent", registration);

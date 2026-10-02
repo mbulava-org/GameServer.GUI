@@ -196,6 +196,7 @@ public class GameServerRepository(DataV2.GameServerV2DbContext context, ILogger<
                 existingVolume.VolumeName = incoming.VolumeName;
                 existingVolume.MountType = incoming.MountType;
                 existingVolume.ReadOnly = incoming.ReadOnly;
+                existingVolume.TargetType = string.IsNullOrWhiteSpace(incoming.TargetType) ? "Auto" : incoming.TargetType;
                 existingVolume.DriverOptionsJson = incoming.DriverOptionsJson;
                 existingVolume.IsProvisioned = incoming.IsProvisioned;
             }
@@ -262,6 +263,7 @@ public class GameServerRepository(DataV2.GameServerV2DbContext context, ILogger<
             VolumeName = model.VolumeName,
             MountType = model.MountType.ToString().ToLowerInvariant(),
             ReadOnly = model.ReadOnly,
+            TargetType = string.IsNullOrWhiteSpace(model.TargetType) ? "Auto" : model.TargetType,
             DriverOptionsJson = model.DriverOptionsJson,
             IsProvisioned = model.IsProvisioned,
             CreatedAt = model.CreatedAt == default ? DateTime.UtcNow : model.CreatedAt
@@ -279,6 +281,7 @@ public class GameServerRepository(DataV2.GameServerV2DbContext context, ILogger<
             VolumeName = entity.VolumeName,
             MountType = entity.MountType,
             ReadOnly = entity.ReadOnly,
+            TargetType = string.IsNullOrWhiteSpace(entity.TargetType) ? "Auto" : entity.TargetType,
             DriverOptionsJson = entity.DriverOptionsJson,
             IsProvisioned = entity.IsProvisioned,
             CreatedAt = entity.CreatedAt

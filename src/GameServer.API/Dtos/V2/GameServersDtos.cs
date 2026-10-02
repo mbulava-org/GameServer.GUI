@@ -200,6 +200,8 @@ public sealed record GameServerResolvedVolumeDto
     public string MountType { get; init; } = "volume";
 
     public bool ReadOnly { get; init; }
+    
+    public string TargetType { get; init; } = "Auto";
 
     public string? DriverOptionsJson { get; init; }
 

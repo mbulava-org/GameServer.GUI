@@ -44,7 +44,8 @@ namespace GameServer.API.Services
                 ConnectionId = connectionId,
                 TaskId = string.Empty, // Not used in registration-based system
                 ContainerId = string.Empty, // Agent's own container ID not needed
-                IsManagerNode = info.IsManagerNode
+                IsManagerNode = info.IsManagerNode,
+                NodeLabels = info.NodeLabels ?? new(StringComparer.OrdinalIgnoreCase)
             };
 
             _agentsByConnection[connectionId] = endpoint;

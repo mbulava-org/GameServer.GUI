@@ -619,6 +619,93 @@ public sealed class GameServerSpecBuilderTests
         Assert.Equal(["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"], healthcheck.Test);
         Assert.Equal(TimeSpan.FromSeconds(120), healthcheck.StartPeriod);
     }
+
+    [Fact]
+    public void BuildCreateParameters_WhenGlusterFsVolumePresent_InjectsPlacementConstraint()
+    {
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions());
+
+        var request = new SaveGameServerRequestDto
+        {
+            ServerId = "srv-gluster",
+            ServiceName = "srv-gluster-svc",
+            GameTypeRevisionId = 1
+        };
+
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "minecraft" },
+            Revision = new GameTypeRevision { Id = 1, ImageReference = "repo/minecraft:latest" },
+            Result = new GameServerValidationResultDto
+            {
+                IsValid = true,
+                ResolvedVolumes =
+                [
+                    new GameServerResolvedVolumeDto
+                    {
+                        VolumeName = "/gluster/gv0/gameservers/minecraft/srv-gluster/folders/data",
+                        ContainerPath = "/data",
+                        MountType = "glusterfs",
+                        DriverOptionsJson = "{\"nodeLabel\":\"glusterfs\",\"group\":\"Group1\",\"hostPath\":\"/gluster/gv0/gameservers/minecraft/srv-gluster/folders/data\"}"
+                    }
+                ]
+            }
+        };
+
+        var parameters = specBuilder.BuildCreateParameters(request, resolution);
+
+        var constraints = parameters.Service?.TaskTemplate?.Placement?.Constraints;
+        Assert.NotNull(constraints);
+        Assert.Contains("node.labels.glusterfs == Group1", constraints);
+
+        var mounts = parameters.Service?.TaskTemplate?.ContainerSpec?.Mounts;
+        Assert.NotNull(mounts);
+        var glusterMount = Assert.Single(mounts);
+        Assert.Equal("bind", glusterMount.Type);
+        Assert.Equal("/gluster/gv0/gameservers/minecraft/srv-gluster/folders/data", glusterMount.Source);
+        Assert.Equal("/data", glusterMount.Target);
+        Assert.NotNull(glusterMount.BindOptions);
+        Assert.Equal("rprivate", glusterMount.BindOptions.Propagation);
+    }
+
+    [Fact]
+    public void BuildCreateParameters_WhenGlusterFsVolumeHasCustomLabelAndGroup_InjectsCustomConstraint()
+    {
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions());
+
+        var request = new SaveGameServerRequestDto
+        {
+            ServerId = "srv-gluster2",
+            ServiceName = "srv-gluster2-svc",
+            GameTypeRevisionId = 1
+        };
+
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "minecraft" },
+            Revision = new GameTypeRevision { Id = 1, ImageReference = "repo/minecraft:latest" },
+            Result = new GameServerValidationResultDto
+            {
+                IsValid = true,
+                ResolvedVolumes =
+                [
+                    new GameServerResolvedVolumeDto
+                    {
+                        VolumeName = "/mnt/storage/gv1/gameservers/minecraft/srv-gluster2/files/server.properties",
+                        ContainerPath = "/data/server.properties",
+                        MountType = "glusterfs",
+                        DriverOptionsJson = "{\"nodeLabel\":\"storage_zone\",\"group\":\"ZoneB\",\"hostPath\":\"/mnt/storage/gv1/gameservers/minecraft/srv-gluster2/files/server.properties\"}"
+                    }
+                ]
+            }
+        };
+
+        var parameters = specBuilder.BuildCreateParameters(request, resolution);
+
+        var constraints = parameters.Service?.TaskTemplate?.Placement?.Constraints;
+        Assert.NotNull(constraints);
+        Assert.Contains("node.labels.storage_zone == ZoneB", constraints);
+    }
 }
 
 

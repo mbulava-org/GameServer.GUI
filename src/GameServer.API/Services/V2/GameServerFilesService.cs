@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http.Json;
+using System.Text.Json;
 using GameServer.API.Dtos.V2;
 using GameServer.API.Interfaces;
 using GameServer.API.Models;
@@ -68,6 +69,65 @@ public sealed class GameServerFilesService(
             logger.LogWarning("Agent {AgentUrl} returned status {StatusCode} when listing files for container {ContainerId} at {Path}", agent.InternalUrl, response.StatusCode, containerId, targetPath);
         }
 
+        // Fallback for GlusterFS volume storage if container is not running or unreachable
+        var (glusterPath, glusterAgent, isFileBind) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterPath))
+        {
+            if (glusterAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterAgent.InternalUrl.TrimEnd('/')}/api/host/files?path={Uri.EscapeDataString(glusterPath)}";
+                var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    var files = await response.Content.ReadFromJsonAsync<List<FileItemDto>>(cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (files is not null && files.Count > 0)
+                    {
+                        var normalizedBase = glusterPath.Replace('\\', '/').TrimEnd('/');
+                        return files.Select(f =>
+                        {
+                            var p = (f.Path ?? string.Empty).Replace('\\', '/');
+                            if (!string.IsNullOrEmpty(normalizedBase) && p.StartsWith(normalizedBase + "/", StringComparison.OrdinalIgnoreCase))
+                            {
+                                p = p[(normalizedBase.Length + 1)..];
+                            }
+                            else if (!string.IsNullOrEmpty(normalizedBase) && p.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))
+                            {
+                                p = p[normalizedBase.Length..].TrimStart('/');
+                            }
+                            else
+                            {
+                                p = p.TrimStart('/');
+                            }
+
+                            return f with { Path = p };
+                        }).ToList();
+                    }
+
+                    return [];
+                }
+            }
+
+            if (Directory.Exists(glusterPath))
+            {
+                return ListFilesFromLocalDisk(glusterPath, volumeContainerPath, subPath);
+            }
+            if (isFileBind && File.Exists(glusterPath))
+            {
+                var fileInfo = new FileInfo(glusterPath);
+                return [new FileItemDto
+                {
+                    Name = fileInfo.Name,
+                    Path = fileInfo.Name,
+                    IsDirectory = false,
+                    Size = fileInfo.Length,
+                    LastModified = fileInfo.LastWriteTimeUtc,
+                    Extension = fileInfo.Extension,
+                    Permissions = "-rw-r--r--"
+                }];
+            }
+        }
+
         // Fallback to local NFS storage path if container is not running
         var (localPath, _) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (!string.IsNullOrWhiteSpace(localPath) && Directory.Exists(localPath))
@@ -75,7 +135,7 @@ public sealed class GameServerFilesService(
             return ListFilesFromLocalDisk(localPath, volumeContainerPath, subPath);
         }
 
-        logger.LogDebug("No active container or local NFS directory found for server {ServerId} at volume {VolumePath}", serverId, volumeContainerPath);
+        logger.LogDebug("No active container, GlusterFS endpoint, or local NFS directory found for server {ServerId} at volume {VolumePath}", serverId, volumeContainerPath);
         return [];
     }
 
@@ -156,6 +216,40 @@ public sealed class GameServerFilesService(
             }
         }
 
+        // Fallback for GlusterFS volume storage
+        var (glusterPath, glusterAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterPath))
+        {
+            if (glusterAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterAgent.InternalUrl.TrimEnd('/')}/api/host/files/content?path={Uri.EscapeDataString(glusterPath)}";
+                var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    var contentType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+                    var fileName = response.Content.Headers.ContentDisposition?.FileNameStar
+                        ?? response.Content.Headers.ContentDisposition?.FileName?.Trim('"')
+                        ?? Path.GetFileName(glusterPath);
+
+                    return (stream, contentType, fileName);
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    throw new FileNotFoundException($"File not found at GlusterFS path: {subPath}");
+                }
+            }
+
+            if (File.Exists(glusterPath))
+            {
+                var stream = new FileStream(glusterPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var fileName = Path.GetFileName(glusterPath);
+                return (stream, "application/octet-stream", fileName);
+            }
+        }
+
         // Fallback to local NFS storage path
         var (localPath, _) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(localPath))
@@ -200,6 +294,32 @@ public sealed class GameServerFilesService(
             }
         }
 
+        // Fallback for GlusterFS volume storage
+        var (glusterTextPath, glusterTextAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterTextPath))
+        {
+            if (glusterTextAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterTextAgent.InternalUrl.TrimEnd('/')}/api/host/files/content?path={Uri.EscapeDataString(glusterTextPath)}";
+                var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    throw new FileNotFoundException($"File not found at GlusterFS path: {subPath}");
+                }
+            }
+
+            if (File.Exists(glusterTextPath))
+            {
+                return await File.ReadAllTextAsync(glusterTextPath, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         // Fallback to local NFS storage path
         var (resolvedPath, _) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(resolvedPath))
@@ -239,6 +359,35 @@ public sealed class GameServerFilesService(
             }
 
             throw new HttpRequestException($"Agent returned status code {response.StatusCode} when saving {targetPath}");
+        }
+
+        // Fallback for GlusterFS volume storage
+        var (glusterSavePath, glusterSaveAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterSavePath))
+        {
+            if (glusterSaveAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterSaveAgent.InternalUrl.TrimEnd('/')}/api/host/files/content?path={Uri.EscapeDataString(glusterSavePath)}";
+                var response = await client.PutAsJsonAsync(url, new { Content = content }, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    logger.LogInformation("Saved text file via GlusterFS agent {AgentUrl} at {Path}", glusterSaveAgent.InternalUrl, glusterSavePath);
+                    return;
+                }
+
+                throw new HttpRequestException($"GlusterFS agent returned status code {response.StatusCode} when saving {glusterSavePath}");
+            }
+
+            var dir = Path.GetDirectoryName(glusterSavePath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            await File.WriteAllTextAsync(glusterSavePath, content, cancellationToken).ConfigureAwait(false);
+            logger.LogInformation("Saved text file directly to local GlusterFS storage at {Path}", glusterSavePath);
+            return;
         }
 
         // Fallback to local NFS storage path
@@ -300,6 +449,40 @@ public sealed class GameServerFilesService(
             throw new HttpRequestException($"Agent returned status code {response.StatusCode} when uploading {safeFileName} to {targetDir}");
         }
 
+        // Fallback for GlusterFS volume storage
+        var (glusterUploadPath, glusterUploadAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterUploadPath))
+        {
+            if (glusterUploadAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterUploadAgent.InternalUrl.TrimEnd('/')}/api/host/files/upload?path={Uri.EscapeDataString(glusterUploadPath)}";
+                using var form = new MultipartFormDataContent();
+                using var streamContent = new StreamContent(content);
+                form.Add(streamContent, "file", safeFileName);
+
+                var response = await client.PostAsync(url, form, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    logger.LogInformation("Uploaded file {FileName} via GlusterFS agent to {Path}", safeFileName, glusterUploadPath);
+                    return;
+                }
+
+                throw new HttpRequestException($"GlusterFS agent returned status code {response.StatusCode} when uploading {safeFileName} to {glusterUploadPath}");
+            }
+
+            if (!Directory.Exists(glusterUploadPath))
+            {
+                Directory.CreateDirectory(glusterUploadPath);
+            }
+
+            var destinationFilePath = Path.Combine(glusterUploadPath, safeFileName);
+            using var fileStream = new FileStream(destinationFilePath, FileMode.Create, FileAccess.Write);
+            await content.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+            logger.LogInformation("Uploaded file {FileName} directly to local GlusterFS storage at {Dir}", safeFileName, glusterUploadPath);
+            return;
+        }
+
         // Fallback to local NFS storage path
         var (localDir, mountConfig) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (!string.IsNullOrWhiteSpace(localDir))
@@ -355,6 +538,32 @@ public sealed class GameServerFilesService(
             throw new HttpRequestException($"Agent returned status code {response.StatusCode} when creating directory {targetDir}");
         }
 
+        // Fallback for GlusterFS volume storage
+        var (glusterDir, glusterDirAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterDir))
+        {
+            if (glusterDirAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterDirAgent.InternalUrl.TrimEnd('/')}/api/host/files/directory?path={Uri.EscapeDataString(glusterDir)}";
+                var response = await client.PostAsync(url, null, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    logger.LogInformation("Created directory {Path} via GlusterFS agent", glusterDir);
+                    return;
+                }
+
+                throw new HttpRequestException($"GlusterFS agent returned status code {response.StatusCode} when creating directory {glusterDir}");
+            }
+
+            if (!Directory.Exists(glusterDir))
+            {
+                Directory.CreateDirectory(glusterDir);
+                logger.LogInformation("Created directory directly on local GlusterFS storage at {Path}", glusterDir);
+            }
+            return;
+        }
+
         // Fallback to local NFS storage path
         var (localDir, mountConfig) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (!string.IsNullOrWhiteSpace(localDir))
@@ -404,6 +613,40 @@ public sealed class GameServerFilesService(
             throw new HttpRequestException($"Agent returned status code {response.StatusCode} when deleting {targetPath}");
         }
 
+        // Fallback for GlusterFS volume storage
+        var (glusterDelPath, glusterDelAgent, _) = await TryResolveGlusterPathAndAgentAsync(serverId, volumeContainerPath, subPath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(glusterDelPath))
+        {
+            if (glusterDelAgent != null)
+            {
+                var client = httpClientFactory.CreateClient();
+                var url = $"{glusterDelAgent.InternalUrl.TrimEnd('/')}/api/host/files?path={Uri.EscapeDataString(glusterDelPath)}&recursive={recursive.ToString().ToLowerInvariant()}";
+                var response = await client.DeleteAsync(url, cancellationToken).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    logger.LogInformation("Deleted item {Path} (recursive={Recursive}) via GlusterFS agent", glusterDelPath, recursive);
+                    return;
+                }
+
+                throw new HttpRequestException($"GlusterFS agent returned status code {response.StatusCode} when deleting {glusterDelPath}");
+            }
+
+            if (File.Exists(glusterDelPath))
+            {
+                File.Delete(glusterDelPath);
+                logger.LogInformation("Deleted file directly from local GlusterFS storage at {Path}", glusterDelPath);
+                return;
+            }
+            if (Directory.Exists(glusterDelPath))
+            {
+                Directory.Delete(glusterDelPath, recursive);
+                logger.LogInformation("Deleted directory directly from local GlusterFS storage at {Path}", glusterDelPath);
+                return;
+            }
+
+            throw new FileNotFoundException($"File or directory not found at: {glusterDelPath}");
+        }
+
         // Fallback to local NFS storage path
         var (localPath, _) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (!string.IsNullOrWhiteSpace(localPath))
@@ -425,6 +668,79 @@ public sealed class GameServerFilesService(
         }
 
         throw new InvalidOperationException($"Game server '{serverId}' is not currently running and local volume path could not be resolved.");
+    }
+
+    private async Task<(string? HostPath, NodeAgentEndpoint? Agent, bool IsFileBind)> TryResolveGlusterPathAndAgentAsync(
+        string serverId,
+        string volumeContainerPath,
+        string? subPath,
+        CancellationToken ct)
+    {
+        try
+        {
+            var server = await gameServerRepository.GetByServerIdAsync(serverId);
+            if (server == null) return (null, null, false);
+
+            var volume = server.Volumes.FirstOrDefault(v =>
+                string.Equals(v.ContainerPath.TrimEnd('/'), volumeContainerPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+            if (volume == null || !string.Equals(volume.MountType, "glusterfs", StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, null, false);
+            }
+
+            var hostPath = volume.VolumeName;
+            var nodeLabel = "glusterfs";
+            var group = "Group1";
+            var isFile = string.Equals(volume.TargetType, "File", StringComparison.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrWhiteSpace(volume.DriverOptionsJson))
+            {
+                try
+                {
+                    var options = JsonSerializer.Deserialize<Dictionary<string, string>>(volume.DriverOptionsJson);
+                    if (options != null)
+                    {
+                        if (options.TryGetValue("hostPath", out var hp) && !string.IsNullOrWhiteSpace(hp))
+                        {
+                            hostPath = hp;
+                        }
+                        if (options.TryGetValue("nodeLabel", out var nl) && !string.IsNullOrWhiteSpace(nl))
+                        {
+                            nodeLabel = nl;
+                        }
+                        if (options.TryGetValue("group", out var grp) && !string.IsNullOrWhiteSpace(grp))
+                        {
+                            group = grp;
+                        }
+                        if (options.TryGetValue("targetType", out var tt) && string.Equals(tt, "File", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isFile = true;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrWhiteSpace(hostPath))
+            {
+                return (null, null, isFile);
+            }
+
+            var targetPath = hostPath;
+            if (!isFile && !string.IsNullOrWhiteSpace(subPath))
+            {
+                var cleanSub = subPath.Replace('\\', '/').Trim('/');
+                targetPath = $"{hostPath}/{cleanSub}";
+            }
+
+            var agent = await nodeAgentDiscovery.GetAgentForNodeLabelAsync(nodeLabel, group).ConfigureAwait(false);
+            return (targetPath, agent, isFile);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Could not resolve GlusterFS path and agent for server {ServerId}, volume {VolumePath}", serverId, volumeContainerPath);
+            return (null, null, false);
+        }
     }
 
     private async Task<(string? LocalPath, MountTypeConfig? Config)> TryResolveLocalNfsPathAsync(

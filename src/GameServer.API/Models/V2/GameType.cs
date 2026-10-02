@@ -138,6 +138,12 @@ public sealed record GameTypeVolume
     public bool EnsureNfsPathExists { get; init; }
 
     public bool Required { get; init; } = true;
+
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// Determines whether the path is treated as a directory mount or single-file bind.
+    /// </summary>
+    public string TargetType { get; init; } = "Auto";
 }
 
 public sealed record GameServerVolume
@@ -172,6 +178,11 @@ public sealed record GameServerVolume
     public string? DriverOptionsJson { get; init; }
 
     public bool IsProvisioned { get; init; }
+
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// </summary>
+    public string TargetType { get; init; } = "Auto";
 
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }

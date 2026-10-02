@@ -16,6 +16,7 @@ CREATE TABLE core."GameTypeVolumes"
     "Permissions" varchar(10) NULL,
     "InitMode" varchar(50) NOT NULL DEFAULT 'none',
     "SeedSourcePath" varchar(500) NULL,
+    "TargetType" varchar(20) NOT NULL DEFAULT 'Auto',
     "Required" boolean NOT NULL DEFAULT TRUE,
     CONSTRAINT "FK_GameTypeVolumes_GameTypeRevisions_GameTypeRevisionId"
         FOREIGN KEY ("GameTypeRevisionId") REFERENCES core."GameTypeRevisions" ("Id") ON DELETE CASCADE

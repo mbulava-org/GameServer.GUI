@@ -668,6 +668,7 @@
                 OwnerGidVariable = volume.OwnerGidVariable,
                 Permissions = volume.Permissions,
                 EnsureNfsPathExists = volume.EnsureNfsPathExists,
+                TargetType = volume.TargetType,
                 Required = volume.Required
             }).ToList(),
             SettingDefinitions = revisionSettingDefinitions.Select((setting, index) => new GameTypeSettingDefinition
@@ -983,6 +984,7 @@
                     OwnerGidVariable = existing?.OwnerGidVariable,
                     Permissions = string.IsNullOrWhiteSpace(existing?.Permissions) ? "0777" : existing!.Permissions,
                     EnsureNfsPathExists = existing?.EnsureNfsPathExists ?? false,
+                    TargetType = existing?.TargetType ?? "Auto",
                     Required = existing?.Required ?? true
                 };
             })
@@ -1118,6 +1120,7 @@
             OwnerGidVariable = x.OwnerGidVariable,
             Permissions = string.IsNullOrWhiteSpace(x.Permissions) ? "0777" : x.Permissions,
             EnsureNfsPathExists = x.EnsureNfsPathExists,
+            TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType,
             Required = x.Required
         }).ToList() ?? [];
         revisionSettingDefinitions = revision?.SettingDefinitions.Select(x => new GameTypeRevisionSettingDraft
@@ -1677,6 +1680,11 @@
             if (!string.Equals(draftVolume.Volume.Source, baselineVolume.Volume.Source, StringComparison.Ordinal))
             {
                 differences.Add($"Volume '{key}' source changed.");
+            }
+
+            if (!string.Equals(draftVolume.Volume.TargetType, baselineVolume.Volume.TargetType, StringComparison.OrdinalIgnoreCase))
+            {
+                differences.Add($"Volume '{key}' target type changed from '{baselineVolume.Volume.TargetType}' to '{draftVolume.Volume.TargetType}'.");
             }
         }
 

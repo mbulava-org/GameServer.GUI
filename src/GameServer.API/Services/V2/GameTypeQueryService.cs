@@ -164,7 +164,8 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
                     OwnerGidVariable = x.OwnerGidVariable,
                     Permissions = x.Permissions,
                     EnsureNfsPathExists = x.EnsureNfsPathExists,
-                    Required = x.Required
+                    Required = x.Required,
+                    TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
                 })
                 .ToList(),
             SettingDefinitions = revision.SettingDefinitions
@@ -291,7 +292,8 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
                     OwnerGidVariable = volume.OwnerGidVariable,
                     Permissions = volume.Permissions,
                     EnsureNfsPathExists = volume.EnsureNfsPathExists,
-                    Required = volume.Required
+                    Required = volume.Required,
+                    TargetType = string.IsNullOrWhiteSpace(volume.TargetType) ? "Auto" : volume.TargetType
                 })
                 .ToList(),
             SettingDefinitions = revision.SettingDefinitions

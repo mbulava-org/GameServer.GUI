@@ -347,7 +347,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
                         OwnerGidVariable = x.OwnerGidVariable,
                         Permissions = x.Permissions,
                         EnsureNfsPathExists = x.EnsureNfsPathExists,
-                        Required = x.Required
+                        Required = x.Required,
+                        TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
                     }))
                     {
                         entity.Volumes.Add(v);
@@ -642,7 +643,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = entity.SettingDefinitions.OrderBy(x => x.DisplayOrder).Select(x => new GameTypeSettingDefinition
             {
@@ -729,7 +731,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = model.SettingDefinitions.Select(x => new DataV2.GameTypeSettingDefinitionEntity
             {

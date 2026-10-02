@@ -226,7 +226,7 @@ namespace GameServer.Docker.Agent.Controllers
                             Version = (long)service.Version.Index
                         };
 
-                        await _dockerClient.Swarm.UpdateServiceAsync(serviceId, updateParams);
+                        await _dockerClient.Swarm.UpdateServiceAsync(service.ID, updateParams);
                         break;
                     }
                     catch (DockerApiException ex) when (attempt < maxAttempts && (ex.ResponseBody?.Contains("update out of sequence", StringComparison.OrdinalIgnoreCase) == true || ex.Message.Contains("update out of sequence", StringComparison.OrdinalIgnoreCase)))

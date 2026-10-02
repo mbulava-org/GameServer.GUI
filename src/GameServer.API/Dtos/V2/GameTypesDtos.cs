@@ -237,6 +237,8 @@ public sealed record GameTypeVolumeDto
     public bool EnsureNfsPathExists { get; init; }
 
     public bool Required { get; init; } = true;
+
+    public string TargetType { get; init; } = "Auto";
 }
 
 public sealed record GameTypeSettingDefinitionDto

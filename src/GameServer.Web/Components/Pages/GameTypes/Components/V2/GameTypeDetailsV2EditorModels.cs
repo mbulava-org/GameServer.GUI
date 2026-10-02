@@ -57,6 +57,8 @@ public sealed class GameTypeRevisionVolumeDraft
 
     public bool EnsureNfsPathExists { get; set; }
 
+    public string TargetType { get; set; } = "Auto";
+
     public bool Required { get; set; } = true;
 }
 

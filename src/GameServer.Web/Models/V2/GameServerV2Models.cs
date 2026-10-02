@@ -208,6 +208,8 @@ public sealed record GameServerResolvedVolume
 
     public bool ReadOnly { get; init; }
 
+    public string TargetType { get; init; } = "Auto";
+
     public string Driver { get; init; } = "local";
 
     public string? DriverOptionsJson { get; init; }

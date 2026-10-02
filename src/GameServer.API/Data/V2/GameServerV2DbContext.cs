@@ -336,6 +336,16 @@ public class GameServerV2DbContext : DbContext
                     IsActive = true,
                     CreatedAt = SeedTimestamp,
                     UpdatedAt = SeedTimestamp
+                },
+                new MountTypeConfigEntity
+                {
+                    Key = "glusterfs",
+                    DisplayName = "GlusterFS (Group1)",
+                    VolumeNameFormat = "{gameTypeKey}_{serverId}_{Source}",
+                    OptionsJson = "{\"Driver\":\"local\",\"Group\":\"Group1\",\"NodeLabel\":\"glusterfs\",\"BasePath\":\"/gluster/gv0\",\"LocalPath\":\"/gluster/gv0\",\"DevicePathFormat\":\"gameservers/{gameTypeKey}/{serverId}\",\"DefaultReadOnly\":\"false\"}",
+                    IsActive = true,
+                    CreatedAt = SeedTimestamp,
+                    UpdatedAt = SeedTimestamp
                 });
         });
 

@@ -29,6 +29,11 @@ namespace GameServer.API.Interfaces
         Task<NodeAgentEndpoint?> GetAgentForServerAsync(string serverId);
 
         /// <summary>
+        /// Find an agent endpoint on a node matching the specified label (e.g. "glusterfs", "Group1")
+        /// </summary>
+        Task<NodeAgentEndpoint?> GetAgentForNodeLabelAsync(string labelKey, string? labelValue = null);
+
+        /// <summary>
         /// Get real-time container stats from the appropriate node agent.
         /// This is the PRIMARY method for obtaining container resource usage (CPU%, memory%, I/O, etc.).
         /// Returns null if no agent is available or container is not running.

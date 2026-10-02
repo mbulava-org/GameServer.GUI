@@ -127,6 +127,8 @@ public sealed record PortableGameTypeVolume
     public int DisplayOrder { get; init; }
 
     public string Usage { get; init; } = string.Empty;
+
+    public string TargetType { get; init; } = "Auto";
 }
 
 public sealed record PortableGameTypeSettingDefinition

@@ -131,7 +131,7 @@ public sealed class GameServerSpecBuilder
                         .Select(network => new NetworkAttachmentConfig { Target = network.Name })
                         .ToList(),
                     Resources = BuildResources(revision),
-                    Placement = BuildPlacement(revision)
+                    Placement = BuildPlacement(revision, volumes)
                 },
                 EndpointSpec = new EndpointSpec
                 {
@@ -394,9 +394,10 @@ public sealed class GameServerSpecBuilder
             ? $"{gameTypeKey ?? "unknown"}-{serverId}"
             : request.ServiceName;
 
-        return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        var tokens = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
             ["ServerId"] = serverId,
+            ["Id"] = serverId,
             ["Name"] = request.Name,
             ["ServiceName"] = serviceName,
             ["Description"] = request.Description,
@@ -406,6 +407,19 @@ public sealed class GameServerSpecBuilder
             ["RevisionVersionTag"] = resolution.Revision?.VersionTag,
             ["RevisionImageReference"] = resolution.Revision?.ImageReference
         };
+
+        if (resolution.EffectiveSettings != null)
+        {
+            foreach (var (k, v) in resolution.EffectiveSettings)
+            {
+                if (!string.IsNullOrWhiteSpace(k) && !tokens.ContainsKey(k))
+                {
+                    tokens[k] = v;
+                }
+            }
+        }
+
+        return tokens;
     }
 
     private static List<GameServerPreviewPortDto> BuildPorts(
@@ -471,6 +485,36 @@ public sealed class GameServerSpecBuilder
 
     private static Mount ToMount(GameServerPreviewVolumeDto volume)
     {
+        var isGluster = string.Equals(volume.MountType, "glusterfs", StringComparison.OrdinalIgnoreCase);
+        if (isGluster)
+        {
+            var hostPath = volume.VolumeName;
+            if (!string.IsNullOrWhiteSpace(volume.DriverOptionsJson))
+            {
+                try
+                {
+                    var options = JsonSerializer.Deserialize<Dictionary<string, string>>(volume.DriverOptionsJson);
+                    if (options != null && options.TryGetValue("hostPath", out var resolvedHostPath) && !string.IsNullOrWhiteSpace(resolvedHostPath))
+                    {
+                        hostPath = resolvedHostPath;
+                    }
+                }
+                catch { }
+            }
+
+            return new Mount
+            {
+                Type = "bind",
+                Source = hostPath,
+                Target = volume.ContainerPath,
+                ReadOnly = volume.ReadOnly,
+                BindOptions = new BindOptions
+                {
+                    Propagation = "rprivate"
+                }
+            };
+        }
+
         var mount = new Mount
         {
             Type = string.Equals(volume.MountType, "bind", StringComparison.OrdinalIgnoreCase)
@@ -549,20 +593,53 @@ public sealed class GameServerSpecBuilder
         };
     }
 
-    private static Placement? BuildPlacement(GameTypeRevision revision)
+    private static Placement? BuildPlacement(GameTypeRevision revision, IReadOnlyList<GameServerPreviewVolumeDto>? volumes = null)
     {
         var resources = revision.Resources ?? GameTypeResourcesSerializer.ParseModel(revision.ResourcesJson);
-        if (resources is null)
-        {
-            return null;
-        }
 
-        var constraints = resources.Constraints
+        var constraints = resources?.Constraints
             .Where(c => !string.IsNullOrWhiteSpace(c.Target) && !string.IsNullOrWhiteSpace(c.Value))
             .Select(c => $"{c.Target} {c.Operator} {c.Value}".Trim())
-            .ToList();
+            .ToList() ?? new List<string>();
 
-        var preferences = resources.Preferences
+        if (volumes != null)
+        {
+            foreach (var vol in volumes)
+            {
+                if (string.Equals(vol.MountType, "glusterfs", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nodeLabel = "glusterfs";
+                    var group = "Group1";
+                    if (!string.IsNullOrWhiteSpace(vol.DriverOptionsJson))
+                    {
+                        try
+                        {
+                            var options = JsonSerializer.Deserialize<Dictionary<string, string>>(vol.DriverOptionsJson);
+                            if (options != null)
+                            {
+                                if (options.TryGetValue("nodeLabel", out var nl) && !string.IsNullOrWhiteSpace(nl))
+                                {
+                                    nodeLabel = nl;
+                                }
+                                if (options.TryGetValue("group", out var grp) && !string.IsNullOrWhiteSpace(grp))
+                                {
+                                    group = grp;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    var targetConstraint = $"node.labels.{nodeLabel} == {group}";
+                    if (!constraints.Any(c => c.StartsWith($"node.labels.{nodeLabel}", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        constraints.Add(targetConstraint);
+                    }
+                }
+            }
+        }
+
+        var preferences = resources?.Preferences
             .Where(p => !string.IsNullOrWhiteSpace(p.Descriptor))
             .Select(p => new global::Docker.DotNet.Models.PlacementPreference
             {
@@ -571,9 +648,9 @@ public sealed class GameServerSpecBuilder
                     SpreadDescriptor = p.Descriptor
                 }
             })
-            .ToList();
+            .ToList() ?? new List<global::Docker.DotNet.Models.PlacementPreference>();
 
-        if (constraints.Count == 0 && preferences.Count == 0 && !resources.MaxReplicasPerNode.HasValue)
+        if (constraints.Count == 0 && preferences.Count == 0 && !(resources?.MaxReplicasPerNode.HasValue ?? false))
         {
             return null;
         }
@@ -582,7 +659,7 @@ public sealed class GameServerSpecBuilder
         {
             Constraints = constraints.Count > 0 ? constraints : null,
             Preferences = preferences.Count > 0 ? preferences : null,
-            MaxReplicas = resources.MaxReplicasPerNode.GetValueOrDefault()
+            MaxReplicas = resources?.MaxReplicasPerNode.GetValueOrDefault() ?? 0
         };
     }
 

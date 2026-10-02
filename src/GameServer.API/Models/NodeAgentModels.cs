@@ -27,6 +27,11 @@ namespace GameServer.API.Models
         /// Whether this agent is running on a Docker Swarm manager node
         /// </summary>
         public bool IsManagerNode { get; set; }
+
+        /// <summary>
+        /// Labels assigned to the Docker Swarm node running this agent
+        /// </summary>
+        public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -45,6 +50,11 @@ namespace GameServer.API.Models
         /// Only manager nodes can perform service-level operations
         /// </summary>
         public bool IsManagerNode { get; set; }
+
+        /// <summary>
+        /// Labels assigned to the Docker Swarm node running this agent
+        /// </summary>
+        public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>

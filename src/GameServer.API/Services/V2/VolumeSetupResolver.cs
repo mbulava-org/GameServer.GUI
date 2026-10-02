@@ -180,8 +180,15 @@ public sealed class VolumeSetupResolver(
             OwnerUid = ownerUid,
             OwnerGid = ownerGid,
             Permissions = definition.Permissions ?? config.GetOption("DefaultPermissions"),
-            EnsureNfsPathExists = definition.EnsureNfsPathExists
+            EnsureNfsPathExists = definition.EnsureNfsPathExists,
+            TargetType = string.IsNullOrWhiteSpace(definition.TargetType) ? "Auto" : definition.TargetType
         };
+
+        if (string.Equals(mountType, MountTypeHandlers.GlusterFsMountTypeHandler.HandlerKey, StringComparison.OrdinalIgnoreCase))
+        {
+            volumeName = MountTypeHandlers.GlusterFsMountTypeHandler.ResolveHostPath(spec);
+            spec = spec with { VolumeName = volumeName };
+        }
 
         // Each mount-type provider finalizes the concrete driver options baked into the snapshot.
         var handler = mountTypeHandlerFactory.GetHandler(mountType);
@@ -195,6 +202,7 @@ public sealed class VolumeSetupResolver(
             VolumeName = volumeName,
             MountType = mountType,
             ReadOnly = definition.ReadOnly,
+            TargetType = spec.TargetType,
             DriverOptionsJson = driverOptions,
             IsProvisioned = false,
             CreatedAt = DateTime.UtcNow

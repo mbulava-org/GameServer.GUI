@@ -320,6 +320,27 @@ namespace GameServer.API.Services
             return discoveredAgent;
         }
 
+        public async Task<NodeAgentEndpoint?> GetAgentForNodeLabelAsync(string labelKey, string? labelValue = null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(labelKey);
+
+            var agents = await DiscoverAgentsAsync().ConfigureAwait(false);
+            var healthy = agents.Where(a => a.IsHealthy).ToList();
+
+            var match = healthy.FirstOrDefault(a =>
+                a.NodeLabels != null &&
+                a.NodeLabels.TryGetValue(labelKey, out var val) &&
+                (string.IsNullOrWhiteSpace(labelValue) || string.Equals(val, labelValue, StringComparison.OrdinalIgnoreCase)));
+
+            if (match != null)
+            {
+                return match;
+            }
+
+            // Fallback: manager node agent or first healthy agent
+            return healthy.FirstOrDefault(a => a.IsManagerNode) ?? healthy.FirstOrDefault();
+        }
+
         private async Task<string?> ResolveContainerIdForServerAsync(string serverId)
         {
             // Registered agents send heartbeats with their container IDs. Check whether any of those

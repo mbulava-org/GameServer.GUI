@@ -40,31 +40,7 @@ public sealed class GameServerDeploymentService(
 
         var (gameType, revision) = await ResolveGameTypeAndRevisionAsync(server.GameTypeRevisionId, cancellationToken).ConfigureAwait(false);
 
-        var saveRequest = new SaveGameServerRequestDto
-        {
-            ServerId = server.ServerId,
-            Name = server.Name,
-            Description = server.Description,
-            GameTypeRevisionId = server.GameTypeRevisionId,
-            ServiceName = server.ServiceName,
-            Status = server.Status,
-            VolumeBindingLayout = volumeBindingLayout,
-            Ports = server.Ports
-                .Select(p => new GameServerPortDto
-                {
-                    ContainerPort = p.ContainerPort,
-                    Protocol = p.Protocol,
-                    PublishedPort = p.PublishedPort
-                })
-                .ToList(),
-            Settings = server.Settings
-                .Select(s => new GameServerSettingDto
-                {
-                    SettingKey = s.SettingKey,
-                    Value = s.Value
-                })
-                .ToList()
-        };
+        var saveRequest = CreateSaveRequest(server, volumeBindingLayout);
 
         var resolutionContext = await validationService.ResolveAsync(saveRequest, cancellationToken).ConfigureAwait(false);
 
@@ -73,15 +49,22 @@ public sealed class GameServerDeploymentService(
             .ResolveForCreateAsync(server.ServerId, gameType.Key, revision.Volumes, volumeBindingLayout, driverOverrides: null, settingValues: effectiveSettings, cancellationToken)
             .ConfigureAwait(false);
 
+        var effectiveImage = !string.IsNullOrWhiteSpace(revision.VersionTag) ? $"{revision.ImageReference}:{revision.VersionTag}" : revision.ImageReference;
+
         // Provision each volume (one-time host-side work for NFS targets, no-op for named
         // volumes) on the API host before asking the agent to create the service.
-        await ProvisionVolumesAsync(resolutions, cancellationToken).ConfigureAwait(false);
+        await ProvisionVolumesAsync(resolutions, effectiveImage, cancellationToken).ConfigureAwait(false);
 
         var parameters = specBuilder.BuildCreateParameters(saveRequest, resolutionContext);
 
-        var response = await serviceOperations.CreateServiceAsync(parameters, cancellationToken).ConfigureAwait(false);
-
         var volumes = resolutions.Select(r => r.Snapshot with { IsProvisioned = true }).ToList();
+
+        if (parameters.Service?.TaskTemplate?.ContainerSpec is not null)
+        {
+            parameters.Service.TaskTemplate.ContainerSpec.Mounts = BuildDockerMounts(volumes);
+        }
+
+        var response = await serviceOperations.CreateServiceAsync(parameters, cancellationToken).ConfigureAwait(false);
 
         server = server with
         {
@@ -202,6 +185,10 @@ public sealed class GameServerDeploymentService(
                 desiredServiceSpec.TaskTemplate.ForceUpdate = (ulong)DateTime.UtcNow.Ticks;
             }
 
+            desiredServiceSpec.Mode ??= new ServiceMode();
+            desiredServiceSpec.Mode.Replicated ??= new ReplicatedService();
+            desiredServiceSpec.Mode.Replicated.Replicas = 1;
+
             var updateParams = new ServiceUpdateParameters
             {
                 Service = desiredServiceSpec
@@ -283,8 +270,12 @@ public sealed class GameServerDeploymentService(
         var newVolumes = newResolutions.Select(r => r.Snapshot with { IsProvisioned = true }).ToList();
         var allVolumes = server.Volumes.Concat(newVolumes).ToList();
 
+        var effectiveImage = !string.IsNullOrWhiteSpace(imageReference)
+            ? imageReference
+            : (!string.IsNullOrWhiteSpace(revision.VersionTag) ? $"{revision.ImageReference}:{revision.VersionTag}" : revision.ImageReference);
+
         // Provision newly introduced volumes before updating the service.
-        await ProvisionVolumesAsync(newResolutions, cancellationToken).ConfigureAwait(false);
+        await ProvisionVolumesAsync(newResolutions, effectiveImage, cancellationToken).ConfigureAwait(false);
 
         // Build the desired parameters using GameServerSpecBuilder as single source of truth for Labels, Networks, Env, Ports, TTY, Mounts
         var desiredCreateParameters = specBuilder.BuildCreateParameters(saveRequest, resolutionContext);
@@ -541,14 +532,21 @@ public sealed class GameServerDeploymentService(
 
     private async Task ProvisionVolumesAsync(
         IReadOnlyList<VolumeSetupResolution> resolutions,
+        string? imageReference,
         CancellationToken cancellationToken)
     {
         foreach (var resolution in resolutions)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var handler = mountTypeHandlerFactory.GetHandler(resolution.Provisioning.MountType);
-            await handler.PrepareAsync(resolution.Provisioning, cancellationToken).ConfigureAwait(false);
+            var provisioning = resolution.Provisioning;
+            if (!string.IsNullOrWhiteSpace(imageReference) && string.IsNullOrWhiteSpace(provisioning.ImageReference))
+            {
+                provisioning = provisioning with { ImageReference = imageReference };
+            }
+
+            var handler = mountTypeHandlerFactory.GetHandler(provisioning.MountType);
+            await handler.PrepareAsync(provisioning, cancellationToken).ConfigureAwait(false);
         }
     }
 
