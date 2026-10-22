@@ -21,12 +21,22 @@ Implementation: [GlusterFsMountTypeHandler.cs](../../src/GameServer.API/Services
    # persist in /etc/fstab
    gluster-host:/gv0  /gluster/gv0  glusterfs  defaults,_netdev  0 0
    ```
-2. **Swarm node label** on every node that has the mount:
+2. **Swarm node label and Agent label**:
+   Label the Swarm node so the placement constraint matches:
    ```bash
    docker node update --label-add glusterfs=Group1 <node-name>
    ```
-   Alternatively, set the environment variable `GLUSTERFS_GROUP=Group1` on the Docker Agent service. At registration the agent sets its node label `glusterfs` to that value (see `AgentRegistrationService.cs`). Note this label is the agent's registration label; the Swarm constraint still needs the real Swarm node label above.
-3. **A Docker Agent running on those nodes**, so the API can create directories and files on the host through `/api/host/files/ensure-directory` and `/ensure-file`.
+   **Important:** Worker nodes in Swarm cannot inspect Swarm node labels through the Docker API. You **must** also set the environment variable `GLUSTERFS_GROUP=Group1` on the `gameserver-agent` service (or pass `NODE_LABELS=glusterfs=Group1`). When the agent registers with the API, it advertises this label so the API knows this agent resides on a GlusterFS-enabled node.
+
+3. **A Docker Agent running on those nodes with the Gluster mount attached**:
+   Because `gameserver-agent` runs as a Docker container, it needs access to the host's Gluster mount to create initial folders, copy baseline files, and serve the web file browser.
+   In your `gameserver-agent` service definition, add the volume mount:
+   ```yaml
+   volumes:
+     - /var/run/docker.sock:/var/run/docker.sock
+     - /gluster:/gluster
+   ```
+   *(Without `- /gluster:/gluster`, `Directory.CreateDirectory` creates the path inside the agent container's private overlay layer rather than on the host's Gluster filesystem, causing Swarm task creation to fail with `bind source path does not exist`.)*
 
 ## Configuring the mount type
 

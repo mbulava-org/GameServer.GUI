@@ -342,8 +342,15 @@ namespace GameServer.API.Services
                 return match;
             }
 
-            // Fallback: manager node agent or first healthy agent
-            return healthy.FirstOrDefault(a => a.IsManagerNode) ?? healthy.FirstOrDefault();
+            var fallback = healthy.FirstOrDefault(a => a.IsManagerNode) ?? healthy.FirstOrDefault();
+            _logger.LogWarning(
+                "No healthy agent found carrying node label '{LabelKey}={LabelValue}'. Available agents: {Agents}. Falling back to agent at {FallbackUrl}",
+                labelKey,
+                labelValue,
+                healthy.Count > 0 ? string.Join(", ", healthy.Select(a => $"{a.NodeName ?? a.NodeId}[{string.Join(";", (a.NodeLabels ?? new()).Select(kv => $"{kv.Key}={kv.Value}"))}]")) : "<none>",
+                fallback?.InternalUrl ?? "<none>");
+
+            return fallback;
         }
 
         private async Task<string?> ResolveContainerIdForServerAsync(string serverId)
