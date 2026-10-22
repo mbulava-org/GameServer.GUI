@@ -706,6 +706,262 @@ public sealed class GameServerSpecBuilderTests
         Assert.NotNull(constraints);
         Assert.Contains("node.labels.storage_zone == ZoneB", constraints);
     }
+
+    [Fact]
+    public void Build_WhenRevisionHasUiExtensionWithNoCondition_AndNetworkNameNull_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"assemblyName\":\"GameServer.Web\",\"title\":\"RCON\",\"icon\":\"terminal\",\"order\":20,\"parameters\":{}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+        var createParams = specBuilder.BuildCreateParameters(request, resolution);
+
+        var previewNetwork = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", previewNetwork.Name);
+        Assert.Equal("overlay", previewNetwork.Driver);
+
+        var taskNetwork = Assert.Single(createParams.Service!.TaskTemplate!.Networks);
+        Assert.Equal("gameserver-network", taskNetwork.Target);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasUiExtensionWithEnabledSettingKey_EvaluatingToTrue_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\",\"parameters\":{\"enabledSettingKey\":\"RCON_ENABLED\"}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["RCON_ENABLED"] = "true"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasUiExtensionWithEnabledSettingKey_EvaluatingToFalse_ShouldNotAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\",\"parameters\":{\"enabledSettingKey\":\"RCON_ENABLED\"}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["RCON_ENABLED"] = "false"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        Assert.Empty(preview.Networks);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasUiExtensionWithRequireEnabledFalse_EvenIfSettingFalse_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\",\"parameters\":{\"requireEnabled\":\"false\",\"enabledSettingKey\":\"RCON_ENABLED\"}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["RCON_ENABLED"] = "false"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasPalworldApiTab_WithoutExplicitKey_AndRestApiEnabledTrue_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.PalworldApiTab\",\"title\":\"Palworld API\",\"parameters\":{}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["REST_API_ENABLED"] = "true"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasPalworldApiTab_WithoutExplicitKey_AndRestApiEnabledFalse_ShouldNotAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.PalworldApiTab\",\"title\":\"Palworld API\",\"parameters\":{}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["REST_API_ENABLED"] = "false"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        Assert.Empty(preview.Networks);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasMultipleUiExtensions_AndAtLeastOneActive_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\",\"parameters\":{\"enabledSettingKey\":\"RCON_ENABLED\"}},{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.CustomTab\",\"title\":\"Custom\",\"parameters\":{}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["RCON_ENABLED"] = "false"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenCustomNetworkNameConfigured_AndUiExtensionActive_ShouldUseConfiguredNetworkName()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\",\"parameters\":{}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = "custom-overlay" });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("custom-overlay", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasConditionExpression_EvaluatingToTrue_ShouldAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/gameserver:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.ToolTab\",\"title\":\"Tool\",\"parameters\":{\"condition\":\"MODE!=singleplayer\"}}]"
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "game-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "game" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["MODE"] = "multiplayer"
+            },
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
 }
 
 

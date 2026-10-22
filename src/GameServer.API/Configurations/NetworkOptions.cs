@@ -6,6 +6,11 @@ namespace GameServer.API.Configurations
     public class NetworkOptions
     {
         /// <summary>
+        /// The default overlay network name for gameserver services.
+        /// </summary>
+        public const string DefaultNetworkName = "gameserver-network";
+
+        /// <summary>
         /// The network name used for agent-to-primary service communication.
         /// Services typically don't need to join this network as they expose their needed ports.
         /// May be used in the future for service-to-service communication.

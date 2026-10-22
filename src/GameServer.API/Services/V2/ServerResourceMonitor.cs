@@ -116,7 +116,24 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
             var runningContainerIds = runningTasks
                 .Select(t => t.Status?.ContainerStatus?.ContainerID)
                 .Where(id => !string.IsNullOrWhiteSpace(id))
-                .ToList()!;
+                .Select(id => id!)
+                .ToList();
+
+            var activeTasks = tasks
+                .Where(t => t.Status?.State is TaskState.Running or TaskState.Starting or TaskState.Ready or TaskState.Preparing)
+                .OrderByDescending(t => t.Status?.State == TaskState.Running)
+                .ThenByDescending(t => t.Status?.State is TaskState.Starting or TaskState.Ready)
+                .ThenByDescending(t => t.UpdatedAt ?? t.CreatedAt)
+                .ToList();
+
+            var activeContainerIds = activeTasks
+                .Select(t => t.Status?.ContainerStatus?.ContainerID)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id!)
+                .Distinct()
+                .ToList();
+
+            var targetContainerIds = activeContainerIds.Count > 0 ? activeContainerIds : runningContainerIds;
 
             var latestTask = tasks.OrderByDescending(t => t.UpdatedAt ?? t.CreatedAt).FirstOrDefault();
 
@@ -136,7 +153,7 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 FailedTasks = failedTasks,
                 TaskCount = tasks.Count,
                 TaskIds = tasks.Select(t => t.ID ?? string.Empty).ToList(),
-                ContainerIds = runningContainerIds,
+                ContainerIds = targetContainerIds,
                 LatestTaskState = latestTask?.Status?.State.ToString(),
                 LatestTaskMessage = latestTask?.Status?.Message,
                 LatestTaskError = latestTask?.Status?.Err,
@@ -150,7 +167,7 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 ServiceMemoryReservationPerReplica = service.Spec?.TaskTemplate?.Resources?.Reservations?.MemoryBytes
             };
 
-            await TryAttachRealTimeStatsAsync(usage, runningContainerIds, cancellationToken).ConfigureAwait(false);
+            await TryAttachRealTimeStatsAsync(usage, targetContainerIds, cancellationToken).ConfigureAwait(false);
 
             return usage;
         }

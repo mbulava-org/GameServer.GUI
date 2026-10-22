@@ -334,12 +334,54 @@
     private int selectedTailLines = 500;
     private bool isLiveMode = true;
     private string currentLogText = string.Empty;
+    private string? _previousServerStatus;
+    private string? _previousServerId;
+    private string? _activeDiscoveredContainerId;
 
     private bool IsServerActive => ServerStatus is null || IsObservableState(ServerStatus);
 
     protected override async Task OnInitializedAsync()
     {
+        _previousServerStatus = ServerStatus;
+        _previousServerId = ServerId;
         await LoadInstancesAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var statusChanged = !string.Equals(_previousServerStatus, ServerStatus, StringComparison.OrdinalIgnoreCase);
+        var serverChanged = !string.Equals(_previousServerId, ServerId, StringComparison.OrdinalIgnoreCase);
+
+        _previousServerStatus = ServerStatus;
+        _previousServerId = ServerId;
+
+        if (serverChanged)
+        {
+            await DisconnectAsync();
+            await LoadInstancesAsync();
+            if (AutoConnect && isJavaScriptAvailable && !string.IsNullOrWhiteSpace(ServerId))
+            {
+                if (isLiveMode && IsServerActive)
+                {
+                    await ConnectAsync();
+                }
+                else
+                {
+                    await LoadStaticLogsAsync(selectedInstanceId);
+                }
+            }
+        }
+        else if (statusChanged)
+        {
+            await LoadInstancesAsync();
+            if (AutoConnect && isJavaScriptAvailable && !string.IsNullOrWhiteSpace(ServerId) && IsServerActive && !isConnected && !isConnecting)
+            {
+                if (isLiveMode)
+                {
+                    await ConnectAsync();
+                }
+            }
+        }
     }
 
     private async Task LoadInstancesAsync()
@@ -365,6 +407,8 @@
     {
         var options = new List<LogInstanceOption>();
         var serverActive = IsServerActive;
+        var currentInstance = list.FirstOrDefault(i => i.IsCurrent && !string.IsNullOrWhiteSpace(i.ContainerId));
+        _activeDiscoveredContainerId = currentInstance?.ContainerId;
 
         // Top item: Current Instance if server is running / observable
         if (serverActive)
@@ -687,7 +731,13 @@
             connectionCts = new CancellationTokenSource();
             await consoleClient.ConnectAsync(connectionCts.Token);
 
-            await consoleClient.AttachToContainerAsync(ServerId, ContainerId, connectionCts.Token);
+            var targetContainerId = !string.IsNullOrWhiteSpace(ContainerId)
+                ? ContainerId
+                : (!string.IsNullOrWhiteSpace(_activeDiscoveredContainerId)
+                    ? _activeDiscoveredContainerId
+                    : (selectedInstanceId != "current" && selectedInstanceId != "latest" && selectedInstanceId != "service" ? selectedInstanceId : null));
+
+            await consoleClient.AttachToContainerAsync(ServerId, targetContainerId, connectionCts.Token);
 
             isConnected = true;
             isConnecting = false;

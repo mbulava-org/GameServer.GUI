@@ -252,7 +252,12 @@ namespace GameServer.API.Services
                     try
                     {
                         var httpClient = GetOrCreateHttpClientForAgent(agent.InternalUrl);
-                        var response = await httpClient.GetAsync($"{agent.InternalUrl.TrimEnd('/')}/containers/{containerId}/stats").ConfigureAwait(false);
+                        var baseUrl = agent.InternalUrl.TrimEnd('/');
+                        var response = await httpClient.GetAsync($"{baseUrl}/containers/{containerId}/inspect").ConfigureAwait(false);
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            response = await httpClient.GetAsync($"{baseUrl}/containers/{containerId}/stats").ConfigureAwait(false);
+                        }
                         if (response.IsSuccessStatusCode)
                         {
                             return agent;
@@ -371,7 +376,8 @@ namespace GameServer.API.Services
                 try
                 {
                     var httpClient = GetOrCreateHttpClientForAgent(agent.InternalUrl);
-                    var response = await httpClient.GetAsync($"/containers?label={Uri.EscapeDataString($"{GameServer.Docker.Constants.ServiceLabels.ServerId}={serverId}")}").ConfigureAwait(false);
+                    var baseUrl = agent.InternalUrl.TrimEnd('/');
+                    var response = await httpClient.GetAsync($"{baseUrl}/containers?label={Uri.EscapeDataString($"{GameServer.Docker.Constants.ServiceLabels.ServerId}={serverId}")}&all=true").ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                     {
                         return null;
@@ -379,7 +385,23 @@ namespace GameServer.API.Services
 
                     var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+                    JsonElement arrayElement;
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        arrayElement = doc.RootElement;
+                    }
+                    else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                             doc.RootElement.TryGetProperty("containers", out var containersProp) &&
+                             containersProp.ValueKind == JsonValueKind.Array)
+                    {
+                        arrayElement = containersProp;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+
+                    if (arrayElement.GetArrayLength() == 0)
                     {
                         return null;
                     }

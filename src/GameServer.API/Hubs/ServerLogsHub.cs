@@ -87,7 +87,8 @@ namespace GameServer.API.Hubs
             // Use the Node Agent's container listing endpoint with a label filter.
             // The agent mirrors Docker's list endpoint and returns containers whose labels match.
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            var url = $"{agent.InternalUrl}/containers?label={Uri.EscapeDataString($"{GameServer.Docker.Constants.ServiceLabels.ServerId}={serverId}")}";
+            var baseUrl = agent.InternalUrl.TrimEnd('/');
+            var url = $"{baseUrl}/containers?label={Uri.EscapeDataString($"{GameServer.Docker.Constants.ServiceLabels.ServerId}={serverId}")}&all=true";
 
             var response = await httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
@@ -97,19 +98,38 @@ namespace GameServer.API.Hubs
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+            JsonElement arrayElement;
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                arrayElement = doc.RootElement;
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                     doc.RootElement.TryGetProperty("containers", out var containersProp) &&
+                     containersProp.ValueKind == JsonValueKind.Array)
+            {
+                arrayElement = containersProp;
+            }
+            else
             {
                 return null;
             }
 
-            if (doc.RootElement[0].TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
+            if (arrayElement.GetArrayLength() == 0)
             {
-                return idProp.GetString();
+                return null;
             }
 
-            if (doc.RootElement[0].TryGetProperty("Id", out var idPropUpper) && idPropUpper.ValueKind == JsonValueKind.String)
+            foreach (var item in arrayElement.EnumerateArray())
             {
-                return idPropUpper.GetString();
+                if (item.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(idProp.GetString()))
+                {
+                    return idProp.GetString();
+                }
+
+                if (item.TryGetProperty("Id", out var idPropUpper) && idPropUpper.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(idPropUpper.GetString()))
+                {
+                    return idPropUpper.GetString();
+                }
             }
 
             return null;

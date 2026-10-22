@@ -58,30 +58,7 @@ public sealed class GameServerSpecBuilder
         var volumes = BuildVolumes(resolution.Result.ResolvedVolumes, []);
         var labels = BuildLabels(serverId, serviceName, request, resolution);
 
-        var networks = new List<GameServerPreviewNetworkDto>();
-
-        // Attach the GameServer network only when one is configured.
-        if (!string.IsNullOrWhiteSpace(_networkOptions.NetworkName))
-        {
-            networks.Add(new()
-            {
-                Name = _networkOptions.NetworkName,
-                Driver = "overlay",
-                Description = "Shared overlay network for all managed game server services."
-            });
-        }
-
-        // Attach the load balancer network only when one or more web hosts are enabled.
-        var hasEnabledWebHosts = resolution.Result.ResolvedWebHosts.Count > 0;
-        if (hasEnabledWebHosts && !string.IsNullOrWhiteSpace(_networkOptions.LoadBalancerNetwork))
-        {
-            networks.Add(new()
-            {
-                Name = _networkOptions.LoadBalancerNetwork,
-                Driver = "overlay",
-                Description = "Load balancer network for reverse proxy discovery of web hosts."
-            });
-        }
+        var networks = BuildNetworks(resolution);
 
         DNSConfig? dnsConfig = null;
         if (!string.IsNullOrWhiteSpace(_networkOptions.DNS1))
@@ -182,30 +159,7 @@ public sealed class GameServerSpecBuilder
         var volumes = BuildVolumes(resolution.Result.ResolvedVolumes, notices);
         var labels = BuildLabels(serverId, serviceName, request, resolution);
 
-        var networks = new List<GameServerPreviewNetworkDto>();
-
-        // Attach the GameServer network only when one is configured.
-        if (!string.IsNullOrWhiteSpace(_networkOptions.NetworkName))
-        {
-            networks.Add(new()
-            {
-                Name = _networkOptions.NetworkName,
-                Driver = "overlay",
-                Description = "Shared overlay network for all managed game server services."
-            });
-        }
-
-        // Attach the load balancer network only when one or more web hosts are enabled.
-        var hasEnabledWebHosts = resolution.Result.ResolvedWebHosts.Count > 0;
-        if (hasEnabledWebHosts && !string.IsNullOrWhiteSpace(_networkOptions.LoadBalancerNetwork))
-        {
-            networks.Add(new()
-            {
-                Name = _networkOptions.LoadBalancerNetwork,
-                Driver = "overlay",
-                Description = "Load balancer network for reverse proxy discovery of web hosts."
-            });
-        }
+        var networks = BuildNetworks(resolution);
 
         var parameters = BuildCreateParameters(request, resolution);
 
@@ -725,5 +679,162 @@ public sealed class GameServerSpecBuilder
             StartInterval = startInterval,
             Retries = retries
         };
+    }
+
+    private List<GameServerPreviewNetworkDto> BuildNetworks(GameServerResolutionContext resolution)
+    {
+        var networks = new List<GameServerPreviewNetworkDto>();
+
+        var hasConfiguredNetwork = !string.IsNullOrWhiteSpace(_networkOptions.NetworkName);
+        var hasActiveUiExtensions = HasActiveUiExtensions(resolution);
+
+        // Attach the GameServer network when configured or required by active UI extensions.
+        if (hasConfiguredNetwork || hasActiveUiExtensions)
+        {
+            var networkName = hasConfiguredNetwork
+                ? _networkOptions.NetworkName!
+                : NetworkOptions.DefaultNetworkName;
+
+            networks.Add(new()
+            {
+                Name = networkName,
+                Driver = "overlay",
+                Description = hasActiveUiExtensions && !hasConfiguredNetwork
+                    ? "Shared overlay network for UI extension communication."
+                    : "Shared overlay network for all managed game server services."
+            });
+        }
+
+        // Attach the load balancer network only when one or more web hosts are enabled.
+        var hasEnabledWebHosts = resolution.Result.ResolvedWebHosts.Count > 0;
+        if (hasEnabledWebHosts && !string.IsNullOrWhiteSpace(_networkOptions.LoadBalancerNetwork))
+        {
+            if (!networks.Any(n => string.Equals(n.Name, _networkOptions.LoadBalancerNetwork, StringComparison.OrdinalIgnoreCase)))
+            {
+                networks.Add(new()
+                {
+                    Name = _networkOptions.LoadBalancerNetwork,
+                    Driver = "overlay",
+                    Description = "Load balancer network for reverse proxy discovery of web hosts."
+                });
+            }
+        }
+
+        return networks;
+    }
+
+    private static bool HasActiveUiExtensions(GameServerResolutionContext resolution)
+    {
+        var uiExtensionsJson = resolution.Revision?.UiExtensionsJson;
+        if (string.IsNullOrWhiteSpace(uiExtensionsJson))
+        {
+            return false;
+        }
+
+        var descriptors = GameTypeUiExtensionsSerializer.Parse(uiExtensionsJson);
+        return descriptors.Any(descriptor => IsUiExtensionActive(descriptor, resolution));
+    }
+
+    private static bool IsUiExtensionActive(GameTypeUiExtensionDescriptorDto descriptor, GameServerResolutionContext resolution)
+    {
+        var parameters = new Dictionary<string, string>(descriptor.Parameters ?? [], StringComparer.OrdinalIgnoreCase);
+
+        // If requireEnabled is explicitly set to false/0/no, the extension does not require being enabled (always active)
+        if (parameters.TryGetValue("requireEnabled", out var requireEnabled) &&
+            (string.Equals(requireEnabled, "false", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(requireEnabled, "0", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(requireEnabled, "no", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        // 1. Check explicit enabledSettingKey parameter
+        if (parameters.TryGetValue("enabledSettingKey", out var enabledSettingKey) &&
+            !string.IsNullOrWhiteSpace(enabledSettingKey))
+        {
+            var settingValue = GetSettingValue(enabledSettingKey.Trim(), resolution);
+            return IsTruthy(settingValue);
+        }
+
+        // 2. Check explicit condition / enabledWhen / enabledCondition parameter
+        string? conditionExpression = null;
+        if (parameters.TryGetValue("enabledWhen", out var ew) && !string.IsNullOrWhiteSpace(ew))
+        {
+            conditionExpression = ew;
+        }
+        else if (parameters.TryGetValue("condition", out var c) && !string.IsNullOrWhiteSpace(c))
+        {
+            conditionExpression = c;
+        }
+        else if (parameters.TryGetValue("enabledCondition", out var ec) && !string.IsNullOrWhiteSpace(ec))
+        {
+            conditionExpression = ec;
+        }
+
+        if (!string.IsNullOrWhiteSpace(conditionExpression))
+        {
+            return EvaluateCondition(conditionExpression, resolution);
+        }
+
+        // 3. Built-in extension heuristics: PalworldApiTab uses REST_API_ENABLED if defined
+        if (descriptor.ComponentTypeName.Contains("PalworldApi", StringComparison.OrdinalIgnoreCase))
+        {
+            var restApiEnabled = GetSettingValue("REST_API_ENABLED", resolution);
+            if (restApiEnabled is not null)
+            {
+                return IsTruthy(restApiEnabled);
+            }
+        }
+
+        // 4. No enabled condition present -> active by default
+        return true;
+    }
+
+    private static string? GetSettingValue(string key, GameServerResolutionContext resolution)
+    {
+        if (resolution.EffectiveSettings.TryGetValue(key, out var val))
+        {
+            return val;
+        }
+
+        if (resolution.Revision?.SettingDefinitions is not null)
+        {
+            var def = resolution.Revision.SettingDefinitions.FirstOrDefault(s => string.Equals(s.SettingKey, key, StringComparison.OrdinalIgnoreCase));
+            if (def != null)
+            {
+                return def.DefaultValue;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool EvaluateCondition(string condition, GameServerResolutionContext resolution)
+    {
+        var trimmed = condition.Trim();
+        var isNegated = trimmed.Contains("!=", StringComparison.Ordinal);
+        var separator = isNegated ? "!=" : "=";
+        var parts = trimmed.Split(separator, 2, StringSplitOptions.TrimEntries);
+        if (parts.Length == 2)
+        {
+            var actualValue = GetSettingValue(parts[0], resolution);
+            var matches = string.Equals(actualValue ?? string.Empty, parts[1], StringComparison.OrdinalIgnoreCase);
+            return isNegated ? !matches : matches;
+        }
+
+        var val = GetSettingValue(trimmed, resolution);
+        return IsTruthy(val);
+    }
+
+    private static bool IsTruthy(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
     }
 }
