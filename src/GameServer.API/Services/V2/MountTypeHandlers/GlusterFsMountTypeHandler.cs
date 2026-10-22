@@ -75,12 +75,12 @@ public sealed class GlusterFsMountTypeHandler(
                 var response = await client.PostAsJsonAsync(url, request, cancellationToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
-                    logger.LogWarning("Agent {Url} failed to ensure file {Path}: {Status}", agentBase, hostPath, response.StatusCode);
+                    var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    logger.LogError("Agent {Url} failed to ensure file {Path}: {Status} - {Error}", agentBase, hostPath, response.StatusCode, error);
+                    throw new InvalidOperationException($"GlusterFS provisioning failed for file bind '{spec.VolumeName}' at '{hostPath}' via agent '{agentBase}': {response.StatusCode} - {error}");
                 }
-                else
-                {
-                    logger.LogInformation("Agent {Url} ensured file bind target at {Path}", agentBase, hostPath);
-                }
+
+                logger.LogInformation("Agent {Url} ensured file bind target at {Path}", agentBase, hostPath);
             }
             else
             {
@@ -96,12 +96,12 @@ public sealed class GlusterFsMountTypeHandler(
                 var response = await client.PostAsJsonAsync(url, request, cancellationToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
-                    logger.LogWarning("Agent {Url} failed to ensure directory {Path}: {Status}", agentBase, hostPath, response.StatusCode);
+                    var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    logger.LogError("Agent {Url} failed to ensure directory {Path}: {Status} - {Error}", agentBase, hostPath, response.StatusCode, error);
+                    throw new InvalidOperationException($"GlusterFS provisioning failed for directory '{spec.VolumeName}' at '{hostPath}' via agent '{agentBase}': {response.StatusCode} - {error}");
                 }
-                else
-                {
-                    logger.LogInformation("Agent {Url} ensured directory mount target at {Path}", agentBase, hostPath);
-                }
+
+                logger.LogInformation("Agent {Url} ensured directory mount target at {Path}", agentBase, hostPath);
             }
         }
         else
@@ -134,7 +134,8 @@ public sealed class GlusterFsMountTypeHandler(
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Local fallback provisioning failed for GlusterFS path {Path}", hostPath);
+                logger.LogError(ex, "Local fallback provisioning failed for GlusterFS path {Path}", hostPath);
+                throw new InvalidOperationException($"Local fallback provisioning failed for GlusterFS volume '{spec.VolumeName}' at '{hostPath}': {ex.Message}", ex);
             }
         }
     }

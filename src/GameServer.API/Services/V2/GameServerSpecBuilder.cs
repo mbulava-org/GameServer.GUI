@@ -686,10 +686,11 @@ public sealed class GameServerSpecBuilder
         var networks = new List<GameServerPreviewNetworkDto>();
 
         var hasConfiguredNetwork = !string.IsNullOrWhiteSpace(_networkOptions.NetworkName);
-        var hasActiveUiExtensions = HasActiveUiExtensions(resolution);
+        var hasUiExtensions = HasDefinedUiExtensions(resolution);
 
-        // Attach the GameServer network when configured or required by active UI extensions.
-        if (hasConfiguredNetwork || hasActiveUiExtensions)
+        // Attach the GameServer network when configured or required by ANY defined UI extensions.
+        // This ensures all services created for that GameType are attached to the same network as the API server and Agents so the WebUI can communicate with them.
+        if (hasConfiguredNetwork || hasUiExtensions)
         {
             var networkName = hasConfiguredNetwork
                 ? _networkOptions.NetworkName!
@@ -699,15 +700,16 @@ public sealed class GameServerSpecBuilder
             {
                 Name = networkName,
                 Driver = "overlay",
-                Description = hasActiveUiExtensions && !hasConfiguredNetwork
+                Description = hasUiExtensions && !hasConfiguredNetwork
                     ? "Shared overlay network for UI extension communication."
                     : "Shared overlay network for all managed game server services."
             });
         }
 
-        // Attach the load balancer network only when one or more web hosts are enabled.
-        var hasEnabledWebHosts = resolution.Result.ResolvedWebHosts.Count > 0;
-        if (hasEnabledWebHosts && !string.IsNullOrWhiteSpace(_networkOptions.LoadBalancerNetwork))
+        // Attach the load balancer network when ANY web host is defined for the GameType (or resolved).
+        // This ensures services created from that GameType are attached to the LoadBalancer network so the load balancer can properly register new EntryPoint rules to access the container port hosting the WEB UI settings.
+        var hasWebHosts = HasDefinedWebHosts(resolution);
+        if (hasWebHosts && !string.IsNullOrWhiteSpace(_networkOptions.LoadBalancerNetwork))
         {
             if (!networks.Any(n => string.Equals(n.Name, _networkOptions.LoadBalancerNetwork, StringComparison.OrdinalIgnoreCase)))
             {
@@ -721,6 +723,36 @@ public sealed class GameServerSpecBuilder
         }
 
         return networks;
+    }
+
+    private static bool HasDefinedUiExtensions(GameServerResolutionContext resolution)
+    {
+        var revision = resolution.Revision
+            ?? resolution.GameType?.Revisions.FirstOrDefault(r => r.Id == resolution.GameType.CurrentRevisionId)
+            ?? resolution.GameType?.Revisions.FirstOrDefault();
+
+        var uiExtensionsJson = revision?.UiExtensionsJson;
+        if (string.IsNullOrWhiteSpace(uiExtensionsJson))
+        {
+            return false;
+        }
+
+        var descriptors = GameTypeUiExtensionsSerializer.Parse(uiExtensionsJson);
+        return descriptors.Count > 0;
+    }
+
+    private static bool HasDefinedWebHosts(GameServerResolutionContext resolution)
+    {
+        if (resolution.Result.ResolvedWebHosts.Count > 0)
+        {
+            return true;
+        }
+
+        var revision = resolution.Revision
+            ?? resolution.GameType?.Revisions.FirstOrDefault(r => r.Id == resolution.GameType.CurrentRevisionId)
+            ?? resolution.GameType?.Revisions.FirstOrDefault();
+
+        return revision?.WebHosts != null && revision.WebHosts.Count > 0;
     }
 
     private static bool HasActiveUiExtensions(GameServerResolutionContext resolution)

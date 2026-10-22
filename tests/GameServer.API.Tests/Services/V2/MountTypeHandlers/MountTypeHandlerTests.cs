@@ -359,4 +359,67 @@ public class GlusterFsMountTypeHandlerTests
             }
         }
     }
+
+    [Fact]
+    public async Task PrepareAsync_WhenAgentReturnsError_ThrowsInvalidOperationException()
+    {
+        var handler = CreateHandler();
+        _mockNodeAgentDiscovery
+            .Setup(d => d.GetAgentForNodeLabelAsync("glusterfs", "Group1"))
+            .ReturnsAsync(new NodeAgentEndpoint
+            {
+                NodeId = "node-1",
+                NodeName = "worker-1",
+                InternalUrl = "http://agent-1:8080"
+            });
+
+        var testHandler = new TestDelegatingHandler(req => new HttpResponseMessage
+        {
+            StatusCode = System.Net.HttpStatusCode.InternalServerError,
+            Content = new StringContent("{\"error\":\"Directory '/gluster/gv0/test' is not writable\"}")
+        });
+
+        _mockHttpClientFactory
+            .Setup(f => f.CreateClient(It.IsAny<string>()))
+            .Returns(new HttpClient(testHandler));
+
+        var spec = CreateSpec(containerPath: "/data", isFileBind: false);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => handler.PrepareAsync(spec));
+        Assert.Contains("GlusterFS provisioning failed", ex.Message);
+        Assert.Contains("not writable", ex.Message);
+    }
+
+    [Fact]
+    public async Task PrepareAsync_WhenAgentReturnsSuccess_CompletesSuccessfully()
+    {
+        var handler = CreateHandler();
+        _mockNodeAgentDiscovery
+            .Setup(d => d.GetAgentForNodeLabelAsync("glusterfs", "Group1"))
+            .ReturnsAsync(new NodeAgentEndpoint
+            {
+                NodeId = "node-1",
+                NodeName = "worker-1",
+                InternalUrl = "http://agent-1:8080"
+            });
+
+        var testHandler = new TestDelegatingHandler(req => new HttpResponseMessage
+        {
+            StatusCode = System.Net.HttpStatusCode.OK
+        });
+
+        _mockHttpClientFactory
+            .Setup(f => f.CreateClient(It.IsAny<string>()))
+            .Returns(new HttpClient(testHandler));
+
+        var spec = CreateSpec(containerPath: "/data", isFileBind: false);
+
+        await handler.PrepareAsync(spec);
+    }
+
+    private sealed class TestDelegatingHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(handler(request));
+    }
 }

@@ -317,7 +317,7 @@ public sealed class GameServerDeploymentService(
         else
         {
             var response = await serviceOperations.CreateServiceAsync(desiredCreateParameters, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation("Created V2 GameServer {ServerId} service deployment {ServiceId}", serverId, response.ID);
+            logger.LogInformation("Created V2 GameServer {ServerId} service deployment {ServiceId}", serverId, response?.ID);
         }
 
         server = server with

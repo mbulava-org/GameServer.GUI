@@ -20,7 +20,7 @@ public sealed class ContainerImageUpdateService : IContainerImageUpdateService
     private readonly INodeAgentDiscovery? _nodeAgentDiscovery;
     private readonly ILogger<ContainerImageUpdateService> _logger;
 
-    private readonly ConcurrentDictionary<string, (ContainerImageUpdateStatusDto Status, DateTime CachedAt)> _cache = new();
+    private static readonly ConcurrentDictionary<string, (ContainerImageUpdateStatusDto Status, DateTime CachedAt)> _cache = new();
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
 
     public ContainerImageUpdateService(
@@ -121,6 +121,27 @@ public sealed class ContainerImageUpdateService : IContainerImageUpdateService
 
         _logger.LogInformation("Updating container image for GameServer {ServerId} to latest remote release", serverId);
 
+        var server = await _gameServerRepository.GetByServerIdAsync(serverId).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"V2 GameServer '{serverId}' was not found");
+
+        var gameTypes = await _gameTypeRepository.GetAllAsync(includeInactive: true).ConfigureAwait(false);
+        var gameType = gameTypes.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == server.GameTypeRevisionId));
+        var revision = gameType?.Revisions.FirstOrDefault(r => r.Id == server.GameTypeRevisionId);
+
+        string? remoteDigest = null;
+        if (revision != null && !string.IsNullOrWhiteSpace(revision.ImageReference))
+        {
+            var versionTag = !string.IsNullOrWhiteSpace(revision.VersionTag) ? revision.VersionTag : "latest";
+            remoteDigest = await _registryService.GetRemoteDigestAsync(revision.ImageReference, versionTag, cancellationToken).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(remoteDigest) && !string.Equals(revision.ImageDigest, remoteDigest, StringComparison.OrdinalIgnoreCase))
+            {
+                revision = revision with { ImageDigest = remoteDigest };
+                await _gameTypeRepository.UpdateRevisionAsync(gameType!.Key, revision).ConfigureAwait(false);
+                _logger.LogInformation("Updated GameType {Key} revision {RevisionId} image digest to {Digest}", gameType.Key, revision.Id, remoteDigest);
+            }
+        }
+
         // Clear cache
         _cache.TryRemove(serverId, out _);
 
@@ -129,6 +150,20 @@ public sealed class ContainerImageUpdateService : IContainerImageUpdateService
 
         var updatedDetail = await _queryService.GetByServerIdAsync(serverId, user, cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"V2 GameServer '{serverId}' was not found");
+
+        if (!string.IsNullOrWhiteSpace(remoteDigest))
+        {
+            _cache[serverId] = (new ContainerImageUpdateStatusDto
+            {
+                ServerId = serverId,
+                ImageReference = revision?.ImageReference ?? string.Empty,
+                VersionTag = revision?.VersionTag ?? "latest",
+                CurrentDigest = remoteDigest,
+                LatestDigest = remoteDigest,
+                IsUpdateAvailable = false,
+                LastCheckedAt = DateTime.UtcNow
+            }, DateTime.UtcNow);
+        }
 
         return updatedDetail;
     }

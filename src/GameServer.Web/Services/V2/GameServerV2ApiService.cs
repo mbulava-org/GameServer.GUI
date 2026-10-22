@@ -305,7 +305,11 @@ public sealed class GameServerV2ApiService(
 
         using var client = await CreateClientAsync();
         using var response = await client.PostAsync($"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/update-image", null, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new HttpRequestException(!string.IsNullOrWhiteSpace(error) ? error : $"Failed to update container image (Status {(int)response.StatusCode}).");
+        }
 
         return await response.Content.ReadFromJsonAsync<GameServerDetail>(cancellationToken)
             ?? throw new InvalidOperationException($"Empty response returned from update-image for server '{serverId}'.");

@@ -594,9 +594,11 @@ public sealed class GameServerValidationService
         var services = await serviceOperations.ListServicesAsync($"{ServiceLabels.Managed}={ServiceLabels.ManagedValue}", cancellationToken: cancellationToken).ConfigureAwait(false);
         var occupiedPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var service in services)
+        if (services is not null)
         {
-            var serviceServerId = TryGetServiceServerId(service);
+            foreach (var service in services)
+            {
+                var serviceServerId = TryGetServiceServerId(service);
             if (!string.IsNullOrWhiteSpace(currentServerId)
                 && string.Equals(serviceServerId, currentServerId, StringComparison.OrdinalIgnoreCase))
             {
@@ -607,6 +609,7 @@ public sealed class GameServerValidationService
             {
                 occupiedPorts.Add(BuildPortKey((int)endpointPort.PublishedPort, endpointPort.Protocol));
             }
+        }
         }
 
         return occupiedPorts;
@@ -716,9 +719,11 @@ public sealed class GameServerValidationService
             return result;
         }
 
-        foreach (var resolution in resolvedSnapshots)
+        if (resolvedSnapshots is not null)
         {
-            var volume = resolution.Snapshot;
+            foreach (var resolution in resolvedSnapshots)
+            {
+                var volume = resolution.Snapshot;
             if (!containerPaths.Add(volume.ContainerPath))
             {
                 issues.Add(CreateIssue(
@@ -743,6 +748,7 @@ public sealed class GameServerValidationService
                 IsProvisioned = volume.IsProvisioned,
                 CreatedAt = volume.CreatedAt
             });
+        }
         }
 
         return result;

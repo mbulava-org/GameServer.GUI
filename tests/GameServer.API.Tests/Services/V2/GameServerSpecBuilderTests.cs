@@ -767,7 +767,7 @@ public sealed class GameServerSpecBuilderTests
     }
 
     [Fact]
-    public void Build_WhenRevisionHasUiExtensionWithEnabledSettingKey_EvaluatingToFalse_ShouldNotAttachGamesNetwork()
+    public void Build_WhenRevisionHasUiExtensionWithEnabledSettingKey_EvaluatingToFalse_ShouldStillAttachGamesNetwork()
     {
         var revision = new GameTypeRevision
         {
@@ -791,7 +791,8 @@ public sealed class GameServerSpecBuilderTests
         var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
         var preview = specBuilder.Build(request, resolution);
 
-        Assert.Empty(preview.Networks);
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
     }
 
     [Fact]
@@ -853,7 +854,7 @@ public sealed class GameServerSpecBuilderTests
     }
 
     [Fact]
-    public void Build_WhenRevisionHasPalworldApiTab_WithoutExplicitKey_AndRestApiEnabledFalse_ShouldNotAttachGamesNetwork()
+    public void Build_WhenRevisionHasPalworldApiTab_WithoutExplicitKey_AndRestApiEnabledFalse_ShouldStillAttachGamesNetwork()
     {
         var revision = new GameTypeRevision
         {
@@ -877,7 +878,107 @@ public sealed class GameServerSpecBuilderTests
         var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
         var preview = specBuilder.Build(request, resolution);
 
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("gameserver-network", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasNoUiExtensions_AndNetworkNameNull_ShouldNotAttachGamesNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/game:latest",
+            UiExtensionsJson = null
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "game-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "game" },
+            Revision = revision,
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null });
+        var preview = specBuilder.Build(request, resolution);
+
         Assert.Empty(preview.Networks);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasWebHostsDefined_EvenIfNotInResolvedWebHosts_ShouldAttachLoadBalancerNetwork()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            WebHosts =
+            [
+                new GameTypeWebHost
+                {
+                    Name = "rcon-web",
+                    ContainerPort = 8211,
+                    EnabledWhen = "WEB_UI_ENABLED=true"
+                }
+            ]
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            EffectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["WEB_UI_ENABLED"] = "false"
+            },
+            Result = new GameServerValidationResultDto
+            {
+                IsValid = true,
+                ResolvedWebHosts = [] // Not enabled/resolved yet
+            }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null, LoadBalancerNetwork = "traefik-public" });
+        var preview = specBuilder.Build(request, resolution);
+
+        var network = Assert.Single(preview.Networks);
+        Assert.Equal("traefik-public", network.Name);
+    }
+
+    [Fact]
+    public void Build_WhenRevisionHasBothUiExtensionAndWebHost_ShouldAttachBothNetworks()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 1,
+            ImageReference = "repo/palworld:latest",
+            UiExtensionsJson = "[{\"componentTypeName\":\"GameServer.Web.Components.Server.Extensions.RconTab\",\"title\":\"RCON\"}]",
+            WebHosts =
+            [
+                new GameTypeWebHost
+                {
+                    Name = "dashboard",
+                    ContainerPort = 8080
+                }
+            ]
+        };
+
+        var request = new SaveGameServerRequestDto { ServerId = "srv-1", ServiceName = "palworld-srv-1", GameTypeRevisionId = 1 };
+        var resolution = new GameServerResolutionContext
+        {
+            GameType = new GameType { Key = "palworld" },
+            Revision = revision,
+            Result = new GameServerValidationResultDto { IsValid = true }
+        };
+
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions { NetworkName = null, LoadBalancerNetwork = "traefik-public" });
+        var preview = specBuilder.Build(request, resolution);
+
+        Assert.Equal(2, preview.Networks.Count);
+        Assert.Contains(preview.Networks, n => n.Name == "gameserver-network");
+        Assert.Contains(preview.Networks, n => n.Name == "traefik-public");
     }
 
     [Fact]

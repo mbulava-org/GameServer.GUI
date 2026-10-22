@@ -700,6 +700,16 @@ public sealed class GameServersController(
         {
             return NotFound();
         }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to update container image for GameServer {ServerId}", serverId);
+            return StatusCode(500, new ProblemDetails
+            {
+                Title = "Failed to update container image",
+                Detail = ex.Message,
+                Status = 500
+            });
+        }
     }
 
     /// <summary>

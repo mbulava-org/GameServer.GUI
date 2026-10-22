@@ -126,7 +126,9 @@ namespace GameServer.Docker.Agent.Controllers
 
                 // Get current service to get version
                 var service = await _dockerClient.Swarm.InspectServiceAsync(serviceId);
-                var currentSpec = service.Spec;
+                var currentSpec = service.Spec ?? new ServiceSpec();
+                currentSpec.TaskTemplate ??= new TaskSpec();
+                currentSpec.TaskTemplate.ContainerSpec ??= new ContainerSpec();
 
                 // Update fields if provided
                 if (request.Image != null)
@@ -167,7 +169,8 @@ namespace GameServer.Docker.Agent.Controllers
                 // Force update if requested
                 if (request.ForceUpdate)
                 {
-                    currentSpec.TaskTemplate.ForceUpdate = service.Spec.TaskTemplate.ForceUpdate + 1;
+                    var currentForce = service.Spec?.TaskTemplate?.ForceUpdate ?? 0;
+                    currentSpec.TaskTemplate.ForceUpdate = currentForce + 1;
                 }
 
                 if (request.Networks != null)
@@ -223,7 +226,7 @@ namespace GameServer.Docker.Agent.Controllers
                         var updateParams = new ServiceUpdateParameters
                         {
                             Service = currentSpec,
-                            Version = (long)service.Version.Index
+                            Version = (long)(service.Version?.Index ?? 0)
                         };
 
                         await _dockerClient.Swarm.UpdateServiceAsync(service.ID, updateParams);

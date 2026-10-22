@@ -41,13 +41,38 @@ namespace GameServer.Docker.Agent.Controllers
                     _logger.LogInformation("Created host directory: {Path}", request.Path);
                 }
 
-                await ApplyOwnershipAndPermissionsAsync(request.Path, request.OwnerUid, request.OwnerGid, request.Permissions);
+                await VerifyDirectoryWritableAsync(request.Path, cancellationToken).ConfigureAwait(false);
+                await ApplyOwnershipAndPermissionsAsync(request.Path, request.OwnerUid, request.OwnerGid, request.Permissions, _logger).ConfigureAwait(false);
                 return Ok();
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to ensure host directory at {Path}", request.Path);
                 return StatusCode(StatusCodes.Status500InternalServerError, new ErrorResponse { Error = ex.Message });
+            }
+        }
+
+        private static async Task VerifyDirectoryWritableAsync(string directoryPath, CancellationToken cancellationToken)
+        {
+            var probeFile = Path.Combine(directoryPath, $".gs_probe_{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await System.IO.File.WriteAllBytesAsync(probeFile, Array.Empty<byte>(), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"Directory '{directoryPath}' is not writable: {ex.Message}", ex);
+            }
+            finally
+            {
+                try
+                {
+                    if (System.IO.File.Exists(probeFile))
+                    {
+                        System.IO.File.Delete(probeFile);
+                    }
+                }
+                catch { }
             }
         }
 
@@ -95,7 +120,7 @@ namespace GameServer.Docker.Agent.Controllers
                     await System.IO.File.WriteAllBytesAsync(request.HostTargetPath, Array.Empty<byte>(), cancellationToken);
                 }
 
-                await ApplyOwnershipAndPermissionsAsync(request.HostTargetPath, request.OwnerUid, request.OwnerGid, request.Permissions);
+                await ApplyOwnershipAndPermissionsAsync(request.HostTargetPath, request.OwnerUid, request.OwnerGid, request.Permissions, _logger).ConfigureAwait(false);
                 return Ok();
             }
             catch (Exception ex)
@@ -357,6 +382,12 @@ namespace GameServer.Docker.Agent.Controllers
                     false,
                     cancellationToken);
 
+                if (archiveResponse?.Stream == null)
+                {
+                    _logger.LogWarning("Archive stream is null for container path {Path} in image {Image}", cleanPath, imageReference);
+                    return false;
+                }
+
                 using var memoryStream = new MemoryStream();
                 await archiveResponse.Stream.CopyToAsync(memoryStream, cancellationToken);
                 memoryStream.Position = 0;
@@ -393,7 +424,81 @@ namespace GameServer.Docker.Agent.Controllers
             return false;
         }
 
-        private static async Task ApplyOwnershipAndPermissionsAsync(string path, int? uid, int? gid, string? permissions)
+        private static async Task ApplyOwnershipAndPermissionsAsync(
+            string path,
+            int? uid,
+            int? gid,
+            string? permissions,
+            ILogger? logger = null)
+        {
+            if (!OperatingSystem.IsLinux())
+            {
+                return;
+            }
+
+            if (uid.HasValue || gid.HasValue)
+            {
+                var owner = uid.HasValue ? uid.Value.ToString(CultureInfo.InvariantCulture) : string.Empty;
+                if (gid.HasValue)
+                {
+                    owner += $":{gid.Value.ToString(CultureInfo.InvariantCulture)}";
+                }
+
+                if (!string.IsNullOrEmpty(owner))
+                {
+                    using var proc = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "chown",
+                        Arguments = $"\"{owner}\" \"{path}\"",
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    });
+
+                    if (proc != null)
+                    {
+                        var stderr = await proc.StandardError.ReadToEndAsync().ConfigureAwait(false);
+                        await proc.WaitForExitAsync().ConfigureAwait(false);
+                        if (proc.ExitCode != 0)
+                        {
+                            throw new InvalidOperationException($"chown '{owner}' '{path}' failed with exit code {proc.ExitCode}: {stderr.Trim()}");
+                        }
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(permissions) && TryParseOctal(permissions, out var mode))
+            {
+                var octal = Convert.ToString(mode, 8);
+                using var proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "chmod",
+                    Arguments = $"{octal} \"{path}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                });
+
+                if (proc != null)
+                {
+                    var stderr = await proc.StandardError.ReadToEndAsync().ConfigureAwait(false);
+                    await proc.WaitForExitAsync().ConfigureAwait(false);
+                    if (proc.ExitCode != 0)
+                    {
+                        throw new InvalidOperationException($"chmod {octal} '{path}' failed with exit code {proc.ExitCode}: {stderr.Trim()}");
+                    }
+                }
+            }
+
+            await VerifyPermissionsAsync(path, uid, gid, permissions, logger).ConfigureAwait(false);
+        }
+
+        private static async Task VerifyPermissionsAsync(
+            string path,
+            int? expectedUid,
+            int? expectedGid,
+            string? expectedPermissions,
+            ILogger? logger)
         {
             if (!OperatingSystem.IsLinux())
             {
@@ -402,43 +507,71 @@ namespace GameServer.Docker.Agent.Controllers
 
             try
             {
-                if (uid.HasValue || gid.HasValue)
+                using var proc = Process.Start(new ProcessStartInfo
                 {
-                    var owner = uid.HasValue ? uid.Value.ToString(CultureInfo.InvariantCulture) : string.Empty;
-                    if (gid.HasValue)
-                    {
-                        owner += $":{gid.Value.ToString(CultureInfo.InvariantCulture)}";
-                    }
+                    FileName = "stat",
+                    Arguments = $"-c \"%u %g %a\" \"{path}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                });
 
-                    if (!string.IsNullOrEmpty(owner))
+                if (proc == null)
+                {
+                    return;
+                }
+
+                var stdout = await proc.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+                await proc.WaitForExitAsync().ConfigureAwait(false);
+
+                if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                {
+                    logger?.LogDebug("stat command exited with {ExitCode} on '{Path}'; skipping verification", proc.ExitCode, path);
+                    return;
+                }
+
+                var tokens = stdout.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length < 3)
+                {
+                    return;
+                }
+
+                if (expectedUid.HasValue && int.TryParse(tokens[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var actualUid))
+                {
+                    if (actualUid != expectedUid.Value)
                     {
-                        using var proc = Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "chown",
-                            Arguments = $"\"{owner}\" \"{path}\"",
-                            UseShellExecute = false,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true
-                        });
-                        if (proc != null) await proc.WaitForExitAsync();
+                        throw new InvalidOperationException($"Ownership verification failed for '{path}': expected UID {expectedUid.Value}, but found {actualUid}.");
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(permissions) && TryParseOctal(permissions, out var mode))
+                if (expectedGid.HasValue && int.TryParse(tokens[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var actualGid))
                 {
-                    var octal = Convert.ToString(mode, 8);
-                    using var proc = Process.Start(new ProcessStartInfo
+                    if (actualGid != expectedGid.Value)
                     {
-                        FileName = "chmod",
-                        Arguments = $"{octal} \"{path}\"",
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    });
-                    if (proc != null) await proc.WaitForExitAsync();
+                        throw new InvalidOperationException($"Ownership verification failed for '{path}': expected GID {expectedGid.Value}, but found {actualGid}.");
+                    }
                 }
+
+                if (!string.IsNullOrWhiteSpace(expectedPermissions) && TryParseOctal(expectedPermissions, out var expectedMode))
+                {
+                    var expectedOctal = Convert.ToString(expectedMode, 8).TrimStart('0');
+                    if (expectedOctal.Length == 0) expectedOctal = "0";
+
+                    var actualOctal = tokens[2].TrimStart('0');
+                    if (actualOctal.Length == 0) actualOctal = "0";
+
+                    if (!string.Equals(actualOctal, expectedOctal, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException($"Permission verification failed for '{path}': expected {expectedPermissions} (octal {expectedOctal}), but found octal {tokens[2]}.");
+                    }
+                }
+
+                logger?.LogDebug("Verified ownership ({Uid}:{Gid}) and permissions ({Mode}) on '{Path}'", tokens[0], tokens[1], tokens[2], path);
             }
-            catch { }
+            catch (Exception ex) when (ex is not InvalidOperationException)
+            {
+                logger?.LogWarning(ex, "Unable to execute stat verification on '{Path}'", path);
+            }
         }
 
         private static bool TryParseOctal(string? text, out int value)
