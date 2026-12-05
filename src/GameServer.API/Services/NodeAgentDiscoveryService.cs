@@ -252,7 +252,12 @@ namespace GameServer.API.Services
                     try
                     {
                         var httpClient = GetOrCreateHttpClientForAgent(agent.InternalUrl);
-                        var response = await httpClient.GetAsync($"{agent.InternalUrl.TrimEnd('/')}/containers/{containerId}/stats").ConfigureAwait(false);
+                        var baseUrl = agent.InternalUrl.TrimEnd('/');
+                        var response = await httpClient.GetAsync($"{baseUrl}/containers/{containerId}/inspect").ConfigureAwait(false);
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            response = await httpClient.GetAsync($"{baseUrl}/containers/{containerId}/stats").ConfigureAwait(false);
+                        }
                         if (response.IsSuccessStatusCode)
                         {
                             return agent;
@@ -329,6 +334,34 @@ namespace GameServer.API.Services
             return discoveredAgent;
         }
 
+        public async Task<NodeAgentEndpoint?> GetAgentForNodeLabelAsync(string labelKey, string? labelValue = null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(labelKey);
+
+            var agents = await DiscoverAgentsAsync().ConfigureAwait(false);
+            var healthy = agents.Where(a => a.IsHealthy).ToList();
+
+            var match = healthy.FirstOrDefault(a =>
+                a.NodeLabels != null &&
+                a.NodeLabels.TryGetValue(labelKey, out var val) &&
+                (string.IsNullOrWhiteSpace(labelValue) || string.Equals(val, labelValue, StringComparison.OrdinalIgnoreCase)));
+
+            if (match != null)
+            {
+                return match;
+            }
+
+            var fallback = healthy.FirstOrDefault(a => a.IsManagerNode) ?? healthy.FirstOrDefault();
+            _logger.LogWarning(
+                "No healthy agent found carrying node label '{LabelKey}={LabelValue}'. Available agents: {Agents}. Falling back to agent at {FallbackUrl}",
+                labelKey,
+                labelValue,
+                healthy.Count > 0 ? string.Join(", ", healthy.Select(a => $"{a.NodeName ?? a.NodeId}[{string.Join(";", (a.NodeLabels ?? new()).Select(kv => $"{kv.Key}={kv.Value}"))}]")) : "<none>",
+                fallback?.InternalUrl ?? "<none>");
+
+            return fallback;
+        }
+
         private async Task<string?> ResolveContainerIdForServerAsync(string serverId)
         {
             // Registered agents send heartbeats with their container IDs. Check whether any of those
@@ -359,7 +392,8 @@ namespace GameServer.API.Services
                 try
                 {
                     var httpClient = GetOrCreateHttpClientForAgent(agent.InternalUrl);
-                    var response = await httpClient.GetAsync($"/containers?label={Uri.EscapeDataString($"{GameServer.API.Constants.ServiceLabels.ServerId}={serverId}")}").ConfigureAwait(false);
+                    var baseUrl = agent.InternalUrl.TrimEnd('/');
+                    var response = await httpClient.GetAsync($"{baseUrl}/containers?label={Uri.EscapeDataString($"{GameServer.Docker.Constants.ServiceLabels.ServerId}={serverId}")}&all=true").ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                     {
                         return null;
@@ -367,7 +401,23 @@ namespace GameServer.API.Services
 
                     var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+                    JsonElement arrayElement;
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        arrayElement = doc.RootElement;
+                    }
+                    else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                             doc.RootElement.TryGetProperty("containers", out var containersProp) &&
+                             containersProp.ValueKind == JsonValueKind.Array)
+                    {
+                        arrayElement = containersProp;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+
+                    if (arrayElement.GetArrayLength() == 0)
                     {
                         return null;
                     }

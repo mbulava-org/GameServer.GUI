@@ -85,7 +85,7 @@ public class ServerResourceMonitorTests
                 new TaskResponse
                 {
                     ID = "task-prep-1",
-                    Status = new Docker.DotNet.Models.TaskStatus
+                    Status = new global::Docker.DotNet.Models.TaskStatus
                     {
                         State = TaskState.Preparing,
                         Message = "pulling image..."
@@ -111,5 +111,83 @@ public class ServerResourceMonitorTests
         Assert.Equal("Preparing", snapshot.ServiceStatus);
         Assert.Equal("Preparing", snapshot.LatestTaskState);
         Assert.Equal("pulling image...", snapshot.LatestTaskMessage);
+    }
+
+    [Fact]
+    public async Task GetSnapshotAsync_WhenTasksAreStartingOrReady_ShouldIncludeContainerIdsInSnapshot()
+    {
+        // Arrange
+        var serverId = "monitor-srv-starting";
+        var serviceName = $"gameserver-{serverId}";
+        var server = new GameServerModel
+        {
+            Id = 2,
+            ServerId = serverId,
+            Name = "Starting Monitor Server",
+            ServiceName = serviceName,
+            GameTypeRevisionId = 1,
+            Status = "Starting",
+            Settings = [],
+            Ports = []
+        };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(x => x.GetByServerIdAsync(serverId)).ReturnsAsync(server);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(x => x.GetAllAsync(It.IsAny<bool>())).ReturnsAsync([]);
+        var queryService = new GameServerQueryService(serverRepo.Object, gameTypeRepo.Object);
+
+        var serviceOperations = new Mock<IServiceOperations>();
+        serviceOperations
+            .Setup(x => x.ListServicesAsync(null, serviceName, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new SwarmService
+                {
+                    ID = "swarm-svc-2",
+                    Spec = new ServiceSpec
+                    {
+                        Name = serviceName,
+                        Mode = new ServiceMode { Replicated = new ReplicatedService { Replicas = 1 } }
+                    }
+                }
+            ]);
+
+        serviceOperations
+            .Setup(x => x.ListTasksAsync(It.IsAny<TasksListParameters>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new TaskResponse
+                {
+                    ID = "task-start-1",
+                    Status = new global::Docker.DotNet.Models.TaskStatus
+                    {
+                        State = TaskState.Starting,
+                        Message = "starting container",
+                        ContainerStatus = new ContainerStatus
+                        {
+                            ContainerID = "container-start-abc123"
+                        }
+                    }
+                }
+            ]);
+
+        var nodeAgentDiscovery = new Mock<INodeAgentDiscovery>();
+
+        var monitor = new ServerResourceMonitor(
+            serviceOperations.Object,
+            nodeAgentDiscovery.Object,
+            queryService,
+            NullLogger<ServerResourceMonitor>.Instance);
+
+        // Act
+        var snapshot = await monitor.GetSnapshotAsync(serverId);
+
+        // Assert
+        Assert.NotNull(snapshot);
+        Assert.Equal(1, snapshot.StartingTasks);
+        Assert.Equal(0, snapshot.RunningReplicas);
+        Assert.Equal("Starting", snapshot.ServiceStatus);
+        Assert.Single(snapshot.ContainerIds);
+        Assert.Equal("container-start-abc123", snapshot.ContainerIds[0]);
     }
 }

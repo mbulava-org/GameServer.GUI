@@ -14,6 +14,7 @@ CREATE TABLE core."GameServerVolumes"
 	"Permissions" varchar(10) NULL,
 	"InitMode" varchar(50) NOT NULL DEFAULT 'none',
 	"SeedSourcePath" varchar(500) NULL,
+	"TargetType" varchar(20) NOT NULL DEFAULT 'Auto',
 	"IsProvisioned" boolean NOT NULL DEFAULT FALSE,
 	"CreatedAt" timestamp with time zone NOT NULL DEFAULT now(),
 	CONSTRAINT "FK_GameServerVolumes_GameServers_GameServerId"

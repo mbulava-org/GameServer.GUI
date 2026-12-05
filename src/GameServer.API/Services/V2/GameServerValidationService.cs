@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using GameServer.API.Configurations;
-using GameServer.API.Constants;
+using GameServer.Docker.Constants;
 using GameServer.API.Dtos.V2;
 using GameServer.API.Interfaces;
 using GameServer.API.Repositories.V2;
@@ -594,9 +594,11 @@ public sealed class GameServerValidationService
         var services = await serviceOperations.ListServicesAsync($"{ServiceLabels.Managed}={ServiceLabels.ManagedValue}", cancellationToken: cancellationToken).ConfigureAwait(false);
         var occupiedPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var service in services)
+        if (services is not null)
         {
-            var serviceServerId = TryGetServiceServerId(service);
+            foreach (var service in services)
+            {
+                var serviceServerId = TryGetServiceServerId(service);
             if (!string.IsNullOrWhiteSpace(currentServerId)
                 && string.Equals(serviceServerId, currentServerId, StringComparison.OrdinalIgnoreCase))
             {
@@ -607,6 +609,7 @@ public sealed class GameServerValidationService
             {
                 occupiedPorts.Add(BuildPortKey((int)endpointPort.PublishedPort, endpointPort.Protocol));
             }
+        }
         }
 
         return occupiedPorts;
@@ -716,9 +719,11 @@ public sealed class GameServerValidationService
             return result;
         }
 
-        foreach (var resolution in resolvedSnapshots)
+        if (resolvedSnapshots is not null)
         {
-            var volume = resolution.Snapshot;
+            foreach (var resolution in resolvedSnapshots)
+            {
+                var volume = resolution.Snapshot;
             if (!containerPaths.Add(volume.ContainerPath))
             {
                 issues.Add(CreateIssue(
@@ -735,6 +740,7 @@ public sealed class GameServerValidationService
                 ContainerPath = volume.ContainerPath,
                 MountType = volume.MountType.ToString().ToLowerInvariant(),
                 ReadOnly = volume.ReadOnly,
+                TargetType = volume.TargetType,
                 DriverOptionsJson = volume.DriverOptionsJson,
                 OwnerUid = resolution.Provisioning.OwnerUid,
                 OwnerGid = resolution.Provisioning.OwnerGid,
@@ -742,6 +748,7 @@ public sealed class GameServerValidationService
                 IsProvisioned = volume.IsProvisioned,
                 CreatedAt = volume.CreatedAt
             });
+        }
         }
 
         return result;
@@ -801,19 +808,30 @@ public sealed class GameServerValidationService
                 continue;
             }
 
-            int? resolvedPort = webHost.ContainerPort;
+            int? resolvedPort = null;
             if (!string.IsNullOrWhiteSpace(webHost.ContainerPortVariable))
             {
-                if (!effectiveSettings.TryGetValue(webHost.ContainerPortVariable, out var configuredValue)
-                    || !int.TryParse(configuredValue, out var parsedPort)
-                    || parsedPort <= 0
-                    || parsedPort > 65535)
+                if (effectiveSettings.TryGetValue(webHost.ContainerPortVariable, out var configuredValue)
+                    && int.TryParse(configuredValue, out var parsedPort)
+                    && parsedPort > 0
+                    && parsedPort <= 65535)
+                {
+                    resolvedPort = parsedPort;
+                }
+                else if (webHost.ContainerPort.HasValue && webHost.ContainerPort.Value > 0 && webHost.ContainerPort.Value <= 65535)
+                {
+                    // Fall back to static ContainerPort if setting variable is not yet populated or invalid
+                    resolvedPort = webHost.ContainerPort.Value;
+                }
+                else
                 {
                     issues.Add(CreateIssue("WebHostPortInvalid", $"Web Host '{webHost.Name}' requires a valid port from setting '{webHost.ContainerPortVariable}'.", $"webHosts:{webHost.Name}"));
                     continue;
                 }
-
-                resolvedPort = parsedPort;
+            }
+            else
+            {
+                resolvedPort = webHost.ContainerPort;
             }
 
             if (!resolvedPort.HasValue)

@@ -19,6 +19,92 @@ namespace GameServer.API.Data.V2.Migrations.MySqlMigrations
                 .HasAnnotation("ProductVersion", "10.0.11")
                 .HasAnnotation("Relational:MaxIdentifierLength", 64);
 
+            modelBuilder.Entity("GameServer.API.Data.V2.GameServerBackupEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    b.Property<string>("BackupId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("CreatedByUsername")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int>("ExtensionDaysAdded")
+                        .HasColumnType("int");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("varchar(256)");
+
+                    b.Property<string>("FilePath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("varchar(1024)");
+
+                    b.Property<long>("FileSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<bool>("IsDirectory")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<bool>("IsSharedWithGroups")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)");
+
+                    b.Property<string>("ServerName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("varchar(256)");
+
+                    b.Property<string>("SourceSubPath")
+                        .HasMaxLength(1024)
+                        .HasColumnType("varchar(1024)");
+
+                    b.Property<string>("VolumePath")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("varchar(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BackupId")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("ServerId");
+
+                    b.ToTable("GameServerBackups", (string)null);
+                });
+
             modelBuilder.Entity("GameServer.API.Data.V2.GameServerEntity", b =>
                 {
                     b.Property<int>("Id")
@@ -259,6 +345,11 @@ namespace GameServer.API.Data.V2.Migrations.MySqlMigrations
                     b.Property<bool>("ReadOnly")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
+
                     b.Property<string>("Usage")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -388,6 +479,9 @@ namespace GameServer.API.Data.V2.Migrations.MySqlMigrations
                     b.Property<int>("GameTypeId")
                         .HasColumnType("int");
 
+                    b.Property<string>("HealthcheckJson")
+                        .HasColumnType("longtext");
+
                     b.Property<string>("ImageDigest")
                         .HasMaxLength(250)
                         .HasColumnType("varchar(250)");
@@ -406,6 +500,9 @@ namespace GameServer.API.Data.V2.Migrations.MySqlMigrations
                     b.Property<string>("ReadyLogPattern")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
+
+                    b.Property<string>("ResourcesJson")
+                        .HasColumnType("longtext");
 
                     b.Property<string>("UiExtensionsJson")
                         .HasColumnType("longtext");
@@ -604,6 +701,11 @@ namespace GameServer.API.Data.V2.Migrations.MySqlMigrations
                         .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
 
                     b.Property<string>("Usage")
                         .IsRequired()

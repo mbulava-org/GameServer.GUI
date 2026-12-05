@@ -34,14 +34,20 @@ public class GameServersFilesControllerTests
             new() { Name = "test.txt", Path = "/test.txt", Size = 100, IsDirectory = false, LastModified = DateTime.UtcNow }
         };
 
-        _filesServiceMock.Setup(s => s.ListFilesAsync("srv-1", "/data", null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(expectedFiles);
+        _filesServiceMock.Setup(s => s.ListFilesAsync("srv-1", "/data", null, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileListDto
+            {
+                Items = expectedFiles,
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 250
+            });
 
         var result = await _controller.List("srv-1", "/data");
         var okResult = Assert.IsType<OkObjectResult>(result);
-        var files = Assert.IsAssignableFrom<IReadOnlyList<FileItemDto>>(okResult.Value);
-        Assert.Single(files);
-        Assert.Equal("test.txt", files[0].Name);
+        var files = Assert.IsType<PagedFileListDto>(okResult.Value);
+        Assert.Single(files.Items);
+        Assert.Equal("test.txt", files.Items[0].Name);
     }
 
     [Fact]
@@ -73,5 +79,27 @@ public class GameServersFilesControllerTests
 
         var result = await _controller.Delete("srv-1", "/data", "/old.txt", false);
         Assert.IsType<OkResult>(result);
+    }
+
+    [Fact]
+    public void GetFileListCacheMetrics_ReturnsOkWithMetrics()
+    {
+        _filesServiceMock.Setup(s => s.GetListCacheMetrics())
+            .Returns(new FileListCacheMetricsDto
+            {
+                Hits = 10,
+                Misses = 5,
+                Writes = 8,
+                InvalidatedEntries = 3,
+                ActiveEntries = 2,
+                HitRatePercent = 66.7
+            });
+
+        var result = _controller.GetFileListCacheMetrics();
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var metrics = Assert.IsType<FileListCacheMetricsDto>(ok.Value);
+        Assert.Equal(10, metrics.Hits);
+        Assert.Equal(66.7, metrics.HitRatePercent);
     }
 }

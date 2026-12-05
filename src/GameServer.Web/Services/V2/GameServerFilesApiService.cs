@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using GameServer.Web.Configurations;
 using GameServer.Web.Models.V2;
 using Microsoft.Extensions.Options;
@@ -11,6 +12,16 @@ public sealed class GameServerFilesApiService(
     IOptions<GameServerDockerApi> apiOptions,
     Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null) : IGameServerFilesApiService
 {
+    public async Task<FileListCacheMetrics> GetCacheMetricsAsync(CancellationToken cancellationToken = default)
+    {
+        using var client = await CreateClientAsync().ConfigureAwait(false);
+        using var response = await client.GetAsync("api/v2/admin/diagnostics/files-cache", cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        return await response.Content.ReadFromJsonAsync<FileListCacheMetrics>(cancellationToken).ConfigureAwait(false)
+            ?? new FileListCacheMetrics();
+    }
+
     private async Task<HttpClient> CreateClientAsync()
     {
         var client = httpClientFactory.CreateClient("GameServerApi");
@@ -29,22 +40,46 @@ public sealed class GameServerFilesApiService(
         return client;
     }
 
-    public async Task<IReadOnlyList<FileItem>> ListFilesAsync(
+    public async Task<PagedFileList> ListFilesAsync(
         string serverId,
         string volumePath,
         string? subPath = null,
+        int page = 1,
+        int pageSize = 250,
+        string? search = null,
         CancellationToken cancellationToken = default)
     {
         using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files?volumePath={Uri.EscapeDataString(volumePath)}";
+        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files?volumePath={Uri.EscapeDataString(volumePath)}&page={page}&pageSize={pageSize}";
         if (!string.IsNullOrWhiteSpace(subPath))
         {
             url += $"&subPath={Uri.EscapeDataString(subPath)}";
         }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            url += $"&search={Uri.EscapeDataString(search)}";
+        }
 
         using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        return await response.Content.ReadFromJsonAsync<List<FileItem>>(cancellationToken).ConfigureAwait(false) ?? [];
+
+        var payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        var paged = JsonSerializer.Deserialize<PagedFileList>(payload, options);
+        if (paged?.Items is not null)
+        {
+            return paged;
+        }
+
+        var legacyItems = JsonSerializer.Deserialize<List<FileItem>>(payload, options) ?? [];
+        return new PagedFileList
+        {
+            Items = legacyItems,
+            TotalCount = legacyItems.Count,
+            Page = page,
+            PageSize = pageSize
+        };
     }
 
     public async Task<string> GetContentAsync(

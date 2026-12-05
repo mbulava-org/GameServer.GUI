@@ -74,6 +74,7 @@ namespace GameServer.API
                 // Agents connect to the Primary Service and push their state
                 // This will eventually replace NodeAgentDiscoveryService
                 builder.Services.AddSingleton<IAgentRegistry, AgentRegistryService>();
+                builder.Services.AddSingleton<IAgentDistributedConfigurationService, AgentDistributedConfigurationService>();
                 builder.Services.AddSingleton<IUdpAgentRegistry, UdpAgentRegistryService>();
                 builder.Services.AddHostedService<UdpAgentAnnouncementListenerService>();
 
@@ -240,9 +241,14 @@ namespace GameServer.API
                 builder.Services.AddScoped<ServicesV2.IVolumeSetupResolver, ServicesV2.VolumeSetupResolver>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.VolumeMountTypeHandler>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.NfsMountTypeHandler>();
+                builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandler, ServicesV2.MountTypeHandlers.GlusterFsMountTypeHandler>();
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandlerFactory, ServicesV2.MountTypeHandlers.MountTypeHandlerFactory>();
                 builder.Services.AddScoped<ServicesV2.IGameServerFilesService, ServicesV2.GameServerFilesService>();
                 builder.Services.AddScoped<Interfaces.IWindowsAgentOperations, ServicesV2.WindowsAgentOperations>();
+                builder.Services.AddScoped<ServicesV2.IGameServerBackupService, ServicesV2.GameServerBackupService>();
+                builder.Services.AddHostedService<ServicesV2.BackupCleanupBackgroundService>();
+                builder.Services.AddSingleton<ServicesV2.IDockerRegistryService, ServicesV2.DockerRegistryService>();
+                builder.Services.AddScoped<ServicesV2.IContainerImageUpdateService, ServicesV2.ContainerImageUpdateService>();
                 builder.Services.AddScoped<ServicesV2Detection.GameTypeSetupDetectionService>(sp =>
                     new ServicesV2Detection.GameTypeSetupDetectionService(
                         sp.GetRequiredService<RepositoriesV2.IGameTypeRepository>(),
@@ -253,8 +259,13 @@ namespace GameServer.API
                 // V2-compatible resource monitor/aggregator for SignalR streaming hubs
                 builder.Services.AddScoped<Interfaces.IServerResourceMonitor, ServicesV2.ServerResourceMonitor>();
                 builder.Services.AddSingleton<Interfaces.IServerResourceAggregator, ServicesV2.ServerResourceAggregator>();
-                builder.Services.AddSingleton<ServicesV2.IGameServerResourceCollector, ServicesV2.GameServerResourceCollectorService>();
-                builder.Services.AddHostedService(sp => (ServicesV2.GameServerResourceCollectorService)sp.GetRequiredService<ServicesV2.IGameServerResourceCollector>());
+                var enableResourceCollector = builder.Configuration.GetValue("BackgroundProcessing:EnableResourceCollector", true);
+                if (enableResourceCollector)
+                {
+                    builder.Services.AddSingleton<ServicesV2.IGameServerResourceCollector, ServicesV2.GameServerResourceCollectorService>();
+                    builder.Services.AddHostedService(sp => (ServicesV2.GameServerResourceCollectorService)sp.GetRequiredService<ServicesV2.IGameServerResourceCollector>());
+                }
+
                 builder.Services.AddSingleton<Interfaces.IServerLogAggregator, ServicesV2.ServerLogAggregator>();
                 builder.Services.AddSingleton<Interfaces.IContainerAttachAggregator, ServicesV2.ContainerAttachAggregator>();
                 builder.Services.AddSingleton<Interfaces.IGameServerReadinessWatcherService, ServicesV2.GameServerReadinessWatcherService>();
@@ -346,7 +357,35 @@ namespace GameServer.API
 
                 var mainLogger = app.Services.GetRequiredService<ILogger<Program>>();
                 mainLogger.LogInformation("GameServer.API runtime version {AssemblyVersion} (Informational: {InformationalVersion})", assemblyVersion, informationalVersion);
+                mainLogger.LogInformation("Background resource collector enabled: {Enabled}", enableResourceCollector);
                 mainLogger.LogInformation($"🚀 WebHost built successfully. Configuring middleware...");
+
+                // Add global exception handler returning standard RFC 7807 ProblemDetails with root-cause detail
+                app.UseExceptionHandler(errorApp =>
+                {
+                    errorApp.Run(async context =>
+                    {
+                        var exceptionFeature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerPathFeature>();
+                        var ex = exceptionFeature?.Error;
+                        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                        context.Response.ContentType = "application/problem+json";
+
+                        var detail = ex switch
+                        {
+                            Microsoft.EntityFrameworkCore.DbUpdateException dbEx => dbEx.InnerException?.Message ?? dbEx.Message,
+                            _ => ex?.Message ?? "An unexpected error occurred."
+                        };
+
+                        var problem = new Microsoft.AspNetCore.Mvc.ProblemDetails
+                        {
+                            Status = StatusCodes.Status500InternalServerError,
+                            Title = "An error occurred while processing your request.",
+                            Detail = detail
+                        };
+
+                        await context.Response.WriteAsJsonAsync(problem);
+                    });
+                });
 
                 // Add Serilog request logging with clean handling for client-aborted requests
                 app.UseSerilogRequestLogging(options =>

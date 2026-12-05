@@ -40,6 +40,12 @@ public sealed record GameServerListItemDto
 
     public string? RevisionImageReference { get; init; }
 
+    public bool IsUpdateAvailable { get; init; }
+
+    public string? ImageDigest { get; init; }
+
+    public string? LatestImageDigest { get; init; }
+
     public List<GameServerResolvedPortDto> ResolvedPorts { get; init; } = [];
 
     public List<GameServerPortDto> Ports { get; init; } = [];
@@ -48,6 +54,23 @@ public sealed record GameServerListItemDto
     /// Running containers for this server (when available).
     /// </summary>
     public List<GameServerContainerDto> Containers { get; init; } = [];
+}
+
+public sealed record ContainerImageUpdateStatusDto
+{
+    public string ServerId { get; init; } = string.Empty;
+
+    public string ImageReference { get; init; } = string.Empty;
+
+    public string VersionTag { get; init; } = string.Empty;
+
+    public string? CurrentDigest { get; init; }
+
+    public string? LatestDigest { get; init; }
+
+    public bool IsUpdateAvailable { get; init; }
+
+    public DateTime LastCheckedAt { get; init; } = DateTime.UtcNow;
 }
 
 public sealed record GameServerContainerDto
@@ -98,6 +121,14 @@ public sealed record GameServerDetailDto
     public string? RevisionVersionTag { get; init; }
 
     public string? RevisionImageReference { get; init; }
+
+    public bool IsUpdateAvailable { get; init; }
+
+    public string? ImageDigest { get; init; }
+
+    public string? LatestImageDigest { get; init; }
+
+    public ContainerImageUpdateStatusDto? ImageUpdateStatus { get; init; }
 
     public List<GameServerSettingDto> Settings { get; init; } = [];
 
@@ -169,6 +200,8 @@ public sealed record GameServerResolvedVolumeDto
     public string MountType { get; init; } = "volume";
 
     public bool ReadOnly { get; init; }
+    
+    public string TargetType { get; init; } = "Auto";
 
     public string? DriverOptionsJson { get; init; }
 
@@ -224,4 +257,19 @@ public sealed record GameServerValidationIssueDto
     public string Severity { get; init; } = string.Empty;
 
     public bool IsBlocking { get; init; }
+}
+
+public sealed record GameServerInstanceInfoDto
+{
+    public string InstanceId { get; init; } = string.Empty;
+    public string? TaskId { get; init; }
+    public string? ContainerId { get; init; }
+    public string? NodeId { get; init; }
+    public string State { get; init; } = string.Empty;
+    public string? DesiredState { get; init; }
+    public DateTime? CreatedAt { get; init; }
+    public DateTime? UpdatedAt { get; init; }
+    public bool IsCurrent { get; init; }
+    public int? Slot { get; init; }
+    public string? Error { get; init; }
 }

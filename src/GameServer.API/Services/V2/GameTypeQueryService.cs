@@ -131,6 +131,10 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
             CreatedAt = revision.CreatedAt,
             UiExtensionsJson = revision.UiExtensionsJson,
             UiExtensions = GameTypeUiExtensionsSerializer.Parse(revision.UiExtensionsJson),
+            ResourcesJson = revision.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(revision.Resources),
+            Resources = revision.Resources is not null ? GameTypeResourcesSerializer.MapToDto(revision.Resources) : GameTypeResourcesSerializer.ParseDto(revision.ResourcesJson),
+            HealthcheckJson = revision.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(revision.Healthcheck),
+            Healthcheck = revision.Healthcheck is not null ? GameTypeHealthcheckSerializer.MapToDto(revision.Healthcheck) : GameTypeHealthcheckSerializer.ParseDto(revision.HealthcheckJson),
             Ports = revision.Ports
                 .OrderBy(x => x.DisplayOrder)
                 .Select(x => new GameTypePortDto
@@ -160,7 +164,8 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
                     OwnerGidVariable = x.OwnerGidVariable,
                     Permissions = x.Permissions,
                     EnsureNfsPathExists = x.EnsureNfsPathExists,
-                    Required = x.Required
+                    Required = x.Required,
+                    TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
                 })
                 .ToList(),
             SettingDefinitions = revision.SettingDefinitions
@@ -258,6 +263,8 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
             Notes = revision.Notes,
             IsPublished = revision.IsPublished,
             UiExtensionsJson = revision.UiExtensionsJson,
+            ResourcesJson = revision.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(revision.Resources),
+            HealthcheckJson = revision.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(revision.Healthcheck),
             Ports = revision.Ports
                 .OrderBy(port => port.DisplayOrder)
                 .Select(port => new PortableGameTypePortDto
@@ -285,7 +292,8 @@ public sealed class GameTypeQueryService(IGameTypeRepository repository)
                     OwnerGidVariable = volume.OwnerGidVariable,
                     Permissions = volume.Permissions,
                     EnsureNfsPathExists = volume.EnsureNfsPathExists,
-                    Required = volume.Required
+                    Required = volume.Required,
+                    TargetType = string.IsNullOrWhiteSpace(volume.TargetType) ? "Auto" : volume.TargetType
                 })
                 .ToList(),
             SettingDefinitions = revision.SettingDefinitions

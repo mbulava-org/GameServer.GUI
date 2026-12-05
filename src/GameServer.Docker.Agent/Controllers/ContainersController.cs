@@ -117,17 +117,20 @@ namespace GameServer.Docker.Agent.Controllers
         }
 
         /// <summary>
-        /// List all running containers on this node
+        /// List containers on this node with optional label filter and all (including non-running) flag
         /// </summary>
         [HttpGet]
         [ProducesResponseType(200, Type = typeof(Models.ContainerListResponse))]
         [ProducesResponseType(500)]
-        public async Task<IActionResult> ListContainers(CancellationToken cancellationToken)
+        public async Task<IActionResult> ListContainers(
+            [FromQuery] string? label = null,
+            [FromQuery] bool all = false,
+            CancellationToken cancellationToken = default)
         {
             try
             {
-                _logger.LogInformation("Listing containers on this node");
-                var containers = await _containerService.ListContainersAsync(cancellationToken);
+                _logger.LogInformation("Listing containers on this node (label: {Label}, all: {All})", label, all);
+                var containers = await _containerService.ListContainersAsync(label, all, cancellationToken);
                 return Ok(containers);
             }
             catch (Exception ex)

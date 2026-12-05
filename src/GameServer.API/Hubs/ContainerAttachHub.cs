@@ -16,15 +16,24 @@ namespace GameServer.API.Hubs
         private readonly ILogger<ContainerAttachHub> _logger;
         private readonly IContainerAttachAggregator _attachAggregator;
         private readonly IServerResourceMonitor _serverResourceMonitor;
+        private readonly INodeAgentDiscovery? _nodeAgentDiscovery;
+        private readonly IServiceOperations? _serviceOperations;
+        private readonly Services.V2.GameServerQueryService? _gameServerQueryService;
 
         public ContainerAttachHub(
             ILogger<ContainerAttachHub> logger,
             IContainerAttachAggregator attachAggregator,
-            IServerResourceMonitor serverResourceMonitor)
+            IServerResourceMonitor serverResourceMonitor,
+            INodeAgentDiscovery? nodeAgentDiscovery = null,
+            IServiceOperations? serviceOperations = null,
+            Services.V2.GameServerQueryService? gameServerQueryService = null)
         {
             _logger = logger;
             _attachAggregator = attachAggregator;
             _serverResourceMonitor = serverResourceMonitor;
+            _nodeAgentDiscovery = nodeAgentDiscovery;
+            _serviceOperations = serviceOperations;
+            _gameServerQueryService = gameServerQueryService;
         }
 
         /// <summary>
@@ -43,6 +52,27 @@ namespace GameServer.API.Hubs
             if (string.IsNullOrWhiteSpace(resolvedContainerId))
             {
                 resolvedContainerId = await ResolveContainerIdFromServerAsync(serverId, cancellationToken).ConfigureAwait(false);
+
+                // If not immediately resolved, retry for a short grace period while the service is starting up
+                if (string.IsNullOrWhiteSpace(resolvedContainerId))
+                {
+                    var retryCount = 0;
+                    const int maxRetries = 15; // 15 * 500ms = 7.5 seconds
+                    while (string.IsNullOrWhiteSpace(resolvedContainerId) && retryCount < maxRetries && !cancellationToken.IsCancellationRequested)
+                    {
+                        retryCount++;
+                        try
+                        {
+                            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+
+                        resolvedContainerId = await ResolveContainerIdFromServerAsync(serverId, cancellationToken).ConfigureAwait(false);
+                    }
+                }
             }
 
             if (string.IsNullOrWhiteSpace(resolvedContainerId))
@@ -111,26 +141,93 @@ namespace GameServer.API.Hubs
             return JsonSerializer.Serialize(new AttachStreamMessage(kind, payload));
         }
 
-        private async Task<string?> ResolveContainerIdFromServerAsync(string serverId, CancellationToken cancellationToken)
+        internal async Task<string?> ResolveContainerIdFromServerAsync(string serverId, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(serverId))
             {
                 return null;
             }
 
+            // Strategy 1: Resource monitor snapshot (which includes running, starting, ready container IDs)
             try
             {
                 var snapshot = await _serverResourceMonitor.GetSnapshotAsync(serverId, cancellationToken).ConfigureAwait(false);
                 var containerId = snapshot?.ContainerIds.FirstOrDefault() ?? snapshot?.RealTimeStats?.ContainerId;
                 if (!string.IsNullOrWhiteSpace(containerId))
                 {
-                    _logger.LogInformation("Resolved container {ContainerId} for server {ServerId}", containerId, serverId);
+                    _logger.LogInformation("Resolved container {ContainerId} for server {ServerId} via resource monitor", containerId, serverId);
                     return containerId;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to resolve container ID for server {ServerId}", serverId);
+                _logger.LogWarning(ex, "Failed to resolve container ID from resource monitor for server {ServerId}", serverId);
+            }
+
+            // Strategy 2: If service operations and query service are available, check tasks for service directly
+            if (_serviceOperations != null && _gameServerQueryService != null)
+            {
+                try
+                {
+                    var server = await _gameServerQueryService.GetByServerIdAsync(serverId, cancellationToken).ConfigureAwait(false);
+                    if (server != null && !string.IsNullOrWhiteSpace(server.ServiceName))
+                    {
+                        var services = await _serviceOperations.ListServicesAsync(serviceName: server.ServiceName, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        var service = services.FirstOrDefault();
+                        if (service != null)
+                        {
+                            var tasks = await _serviceOperations.ListTasksAsync(
+                                new global::Docker.DotNet.Models.TasksListParameters
+                                {
+                                    Filters = new Dictionary<string, IDictionary<string, bool>>
+                                    {
+                                        ["service"] = new Dictionary<string, bool> { [service.ID] = true }
+                                    }
+                                }, cancellationToken).ConfigureAwait(false);
+
+                            var matchingTask = tasks
+                                .OrderByDescending(t => t.Status?.State == global::Docker.DotNet.Models.TaskState.Running)
+                                .ThenByDescending(t => t.Status?.State is global::Docker.DotNet.Models.TaskState.Starting or global::Docker.DotNet.Models.TaskState.Ready)
+                                .ThenByDescending(t => t.UpdatedAt ?? t.CreatedAt)
+                                .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Status?.ContainerStatus?.ContainerID));
+
+                            var taskContainerId = matchingTask?.Status?.ContainerStatus?.ContainerID;
+                            if (!string.IsNullOrWhiteSpace(taskContainerId))
+                            {
+                                _logger.LogInformation("Resolved container {ContainerId} for server {ServerId} via service task {TaskId} ({State})",
+                                    taskContainerId, serverId, matchingTask!.ID, matchingTask.Status?.State);
+                                return taskContainerId;
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to resolve container ID via service operations for server {ServerId}", serverId);
+                }
+            }
+
+            // Strategy 3: Check node agent discovery for containers labeled with this server ID
+            if (_nodeAgentDiscovery != null)
+            {
+                try
+                {
+                    var agent = await _nodeAgentDiscovery.GetAgentForServerAsync(serverId).ConfigureAwait(false);
+                    if (agent != null)
+                    {
+                        var agentContainerId = await ServerLogsHub.ResolveContainerIdAsync(agent, serverId, cancellationToken).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(agentContainerId))
+                        {
+                            _logger.LogInformation("Resolved container {ContainerId} for server {ServerId} via agent probe on {AgentUrl}",
+                                agentContainerId, serverId, agent.InternalUrl);
+                            return agentContainerId;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to resolve container ID via node agent discovery for server {ServerId}", serverId);
+                }
             }
 
             return null;

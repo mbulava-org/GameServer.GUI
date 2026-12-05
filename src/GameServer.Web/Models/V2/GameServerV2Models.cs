@@ -40,6 +40,12 @@ public sealed record GameServerListItem
 
     public string? RevisionImageReference { get; init; }
 
+    public bool IsUpdateAvailable { get; init; }
+
+    public string? ImageDigest { get; init; }
+
+    public string? LatestImageDigest { get; init; }
+
     public List<GameServerResolvedPort> ResolvedPorts { get; init; } = [];
 
     public List<GameServerPort> Ports { get; init; } = [];
@@ -48,6 +54,23 @@ public sealed record GameServerListItem
     /// Running containers for this server (when available).
     /// </summary>
     public List<GameServerContainer> Containers { get; init; } = [];
+}
+
+public sealed record ContainerImageUpdateStatus
+{
+    public string ServerId { get; init; } = string.Empty;
+
+    public string ImageReference { get; init; } = string.Empty;
+
+    public string VersionTag { get; init; } = string.Empty;
+
+    public string? CurrentDigest { get; init; }
+
+    public string? LatestDigest { get; init; }
+
+    public bool IsUpdateAvailable { get; init; }
+
+    public DateTime LastCheckedAt { get; init; } = DateTime.UtcNow;
 }
 
 public sealed record GameServerContainer
@@ -98,6 +121,14 @@ public sealed record GameServerDetail
     public string? RevisionVersionTag { get; init; }
 
     public string? RevisionImageReference { get; init; }
+
+    public bool IsUpdateAvailable { get; init; }
+
+    public string? ImageDigest { get; init; }
+
+    public string? LatestImageDigest { get; init; }
+
+    public ContainerImageUpdateStatus? ImageUpdateStatus { get; init; }
 
     public List<GameServerSetting> Settings { get; init; } = [];
 
@@ -176,6 +207,8 @@ public sealed record GameServerResolvedVolume
     public string MountType { get; init; } = "volume";
 
     public bool ReadOnly { get; init; }
+
+    public string TargetType { get; init; } = "Auto";
 
     public string Driver { get; init; } = "local";
 
@@ -257,6 +290,38 @@ public sealed record GameServerResourceHistoryItem
     public string? ContainerId { get; init; }
 }
 
+public sealed record GameServerCalculatedResourceHistory
+{
+    public string ServerId { get; init; } = string.Empty;
+    public DateTime? ActualFromUtc { get; init; }
+    public DateTime? ActualToUtc { get; init; }
+    public long? EffectiveBucketWidthMs { get; init; }
+    public int MaxDataPoints { get; init; }
+    public string Calculation { get; init; } = "avg";
+    public int RawSampleCount { get; init; }
+    public bool RatesIncomplete { get; init; }
+    public bool TotalsIncomplete { get; init; }
+    public IReadOnlyList<GameServerCalculatedResourceHistoryPoint> Points { get; init; } = [];
+}
+
+public sealed record GameServerCalculatedResourceHistoryPoint
+{
+    public DateTime Timestamp { get; init; }
+    public int SampleCount { get; init; }
+    public double? CpuUsagePercent { get; init; }
+    public long? MemoryUsageBytes { get; init; }
+    public long? MemoryLimitBytes { get; init; }
+    public double? MemoryUsagePercent { get; init; }
+    public double? NetworkRxKBps { get; init; }
+    public double? NetworkTxKBps { get; init; }
+    public double? BlockReadKBps { get; init; }
+    public double? BlockWriteKBps { get; init; }
+    public long? NetworkRxTotalBytes { get; init; }
+    public long? NetworkTxTotalBytes { get; init; }
+    public long? BlockReadTotalBytes { get; init; }
+    public long? BlockWriteTotalBytes { get; init; }
+}
+
 public sealed record ServerGroupAccessRow
 {
     public int GroupId { get; init; }
@@ -271,4 +336,3 @@ public sealed record ServerGroupAccessAssignment(
 
 public sealed record SetServerGroupAccessRequest(
     IReadOnlyList<ServerGroupAccessAssignment> Groups);
-

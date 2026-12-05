@@ -316,6 +316,8 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
             Notes = revision.Notes,
             IsPublished = revision.IsPublished,
             UiExtensionsJson = revision.UiExtensionsJson,
+            ResourcesJson = revision.ResourcesJson,
+            HealthcheckJson = revision.HealthcheckJson,
             Ports = revision.Ports.Select(port => new GameTypePortDto
             {
                 ContainerPort = port.ContainerPort,
@@ -338,7 +340,8 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
                 OwnerGidVariable = volume.OwnerGidVariable,
                 Permissions = volume.Permissions,
                 EnsureNfsPathExists = volume.EnsureNfsPathExists,
-                Required = volume.Required
+                Required = volume.Required,
+                TargetType = string.IsNullOrWhiteSpace(volume.TargetType) ? "Auto" : volume.TargetType
             }).ToList(),
             SettingDefinitions = revision.SettingDefinitions.Select(setting => new GameTypeSettingDefinitionDto
             {
@@ -545,6 +548,10 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
             Notes = request.Notes,
             IsPublished = request.IsPublished,
             UiExtensionsJson = request.UiExtensionsJson,
+            ResourcesJson = request.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(request.Resources),
+            Resources = request.Resources is not null ? GameTypeResourcesSerializer.MapToModel(request.Resources) : GameTypeResourcesSerializer.ParseModel(request.ResourcesJson),
+            HealthcheckJson = request.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(request.Healthcheck),
+            Healthcheck = request.Healthcheck is not null ? GameTypeHealthcheckSerializer.MapToModel(request.Healthcheck) : GameTypeHealthcheckSerializer.ParseModel(request.HealthcheckJson),
             Ports = request.Ports.Select(x => new GameTypePort
             {
                 Id = x.Id,
@@ -569,7 +576,8 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = request.SettingDefinitions.Select(x => new GameTypeSettingDefinition
             {
@@ -653,6 +661,10 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
             CreatedAt = revision.CreatedAt,
             UiExtensionsJson = revision.UiExtensionsJson,
             UiExtensions = GameTypeUiExtensionsSerializer.Parse(revision.UiExtensionsJson),
+            ResourcesJson = revision.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(revision.Resources),
+            Resources = revision.Resources is not null ? GameTypeResourcesSerializer.MapToDto(revision.Resources) : GameTypeResourcesSerializer.ParseDto(revision.ResourcesJson),
+            HealthcheckJson = revision.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(revision.Healthcheck),
+            Healthcheck = revision.Healthcheck is not null ? GameTypeHealthcheckSerializer.MapToDto(revision.Healthcheck) : GameTypeHealthcheckSerializer.ParseDto(revision.HealthcheckJson),
             Ports = revision.Ports.Select(x => new GameTypePortDto
             {
                 Id = x.Id,
@@ -677,7 +689,8 @@ public sealed class GameTypeCommandService(IGameTypeRepository repository)
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = revision.SettingDefinitions.Select(x => new GameTypeSettingDefinitionDto
             {

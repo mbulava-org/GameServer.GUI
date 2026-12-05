@@ -70,7 +70,13 @@ public interface IGameServerV2ApiService
     /// <summary>
     /// Gets the historical resource utilization records for a V2 GameServer.
     /// </summary>
-    Task<IReadOnlyList<GameServerResourceHistoryItem>> GetResourceHistoryAsync(string serverId, DateTime? from = null, DateTime? to = null, int limit = 5000, CancellationToken cancellationToken = default);
+    Task<GameServerCalculatedResourceHistory> GetResourceHistoryAsync(
+        string serverId,
+        DateTime? from = null,
+        DateTime? to = null,
+        int maxDataPoints = 5000,
+        string calculation = "avg",
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Gets per-group access rows for a server, scoped to the groups the current user belongs to.
@@ -83,4 +89,24 @@ public interface IGameServerV2ApiService
     /// Only the server creator or an admin is allowed to invoke this.
     /// </summary>
     Task<IReadOnlyList<ServerGroupAccessRow>> SetServerGroupAccessAsync(string serverId, SetServerGroupAccessRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets the list of Swarm task/container instances for a V2 GameServer.
+    /// </summary>
+    Task<IReadOnlyList<GameServerInstanceInfo>> GetInstancesAsync(string serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets logs for a specific instance or the active instance of a V2 GameServer.
+    /// </summary>
+    Task<string> GetLogsAsync(string serverId, string? instanceId = null, int tail = 200, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks whether a new release/digest of the container image tag is available at the source registry.
+    /// </summary>
+    Task<ContainerImageUpdateStatus> CheckImageUpdateAsync(string serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Updates the container to the latest image tag release and redeploys the service.
+    /// </summary>
+    Task<GameServerDetail> UpdateContainerImageAsync(string serverId, CancellationToken cancellationToken = default);
 }

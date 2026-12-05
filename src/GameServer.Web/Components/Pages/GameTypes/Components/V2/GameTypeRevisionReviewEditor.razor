@@ -20,6 +20,55 @@
             <div>@SettingCount setting(s)</div>
             <div>@WebHostCount web host(s)</div>
             <div>@PortMappingCount primary direct / default related port mapping rule(s)</div>
+            @if (ResourcesDraft is not null && (ResourcesDraft.CpuLimitCores.HasValue || ResourcesDraft.CpuReservationCores.HasValue || ResourcesDraft.MemoryLimitValue.HasValue || ResourcesDraft.MemoryReservationValue.HasValue || ResourcesDraft.Constraints.Count > 0))
+            {
+                <hr class="my-2" />
+                <div class="fw-semibold small mb-1">Resources & Placement:</div>
+                @if (ResourcesDraft.CpuReservationCores.HasValue || ResourcesDraft.CpuLimitCores.HasValue)
+                {
+                    <div class="small"><strong>CPU:</strong> @(ResourcesDraft.CpuReservationCores.HasValue ? $"{ResourcesDraft.CpuReservationCores:0.##} res" : "no res") / @(ResourcesDraft.CpuLimitCores.HasValue ? $"{ResourcesDraft.CpuLimitCores:0.##} max" : "no max") (cores)</div>
+                }
+                @if (ResourcesDraft.MemoryReservationValue.HasValue || ResourcesDraft.MemoryLimitValue.HasValue)
+                {
+                    <div class="small"><strong>RAM:</strong> @(ResourcesDraft.MemoryReservationValue.HasValue ? $"{ResourcesDraft.MemoryReservationValue} {ResourcesDraft.MemoryReservationUnit} res" : "no res") / @(ResourcesDraft.MemoryLimitValue.HasValue ? $"{ResourcesDraft.MemoryLimitValue} {ResourcesDraft.MemoryLimitUnit} max" : "no max")</div>
+                }
+                @if (ResourcesDraft.PidsLimit.HasValue)
+                {
+                    <div class="small"><strong>PIDs Limit:</strong> @ResourcesDraft.PidsLimit</div>
+                }
+                @if (ResourcesDraft.Constraints.Count > 0)
+                {
+                    <div class="small"><strong>Constraints:</strong> @ResourcesDraft.Constraints.Count rule(s)</div>
+                }
+            }
+            @if (HealthcheckDraft is not null && HealthcheckDraft.HasAnyValue())
+            {
+                <hr class="my-2" />
+                <div class="fw-semibold small mb-1">Healthcheck:</div>
+                @if (HealthcheckDraft.Disable)
+                {
+                    <div class="small"><span class="badge bg-danger">Disabled (NONE)</span></div>
+                }
+                else
+                {
+                    @if (!string.IsNullOrWhiteSpace(HealthcheckDraft.TestCommand))
+                    {
+                        <div class="small text-truncate" title="@HealthcheckDraft.TestCommand"><strong>Command:</strong> <code>@HealthcheckDraft.TestCommand</code></div>
+                    }
+                    @if (HealthcheckDraft.StartPeriodSeconds.HasValue)
+                    {
+                        <div class="small"><strong>Start Period:</strong> @HealthcheckDraft.StartPeriodSeconds.Value s (@(TimeSpan.FromSeconds(HealthcheckDraft.StartPeriodSeconds.Value).ToString(@"m\:ss")))</div>
+                    }
+                    @if (HealthcheckDraft.IntervalSeconds.HasValue || HealthcheckDraft.TimeoutSeconds.HasValue)
+                    {
+                        <div class="small"><strong>Interval / Timeout:</strong> @(HealthcheckDraft.IntervalSeconds.HasValue ? $"{HealthcheckDraft.IntervalSeconds.Value}s" : "default") / @(HealthcheckDraft.TimeoutSeconds.HasValue ? $"{HealthcheckDraft.TimeoutSeconds.Value}s" : "default")</div>
+                    }
+                    @if (HealthcheckDraft.Retries.HasValue)
+                    {
+                        <div class="small"><strong>Retries:</strong> @HealthcheckDraft.Retries.Value</div>
+                    }
+                }
+            }
             <div class="small text-muted mt-2">Primary mappings point directly at declared GameType ports. Related mappings store the default related port/protocol plus the offset or multiplier that derives it.</div>
         </RadzenCard>
     </div>
@@ -146,4 +195,10 @@
 
     [Parameter]
     public IReadOnlyList<string> DetailedDraftDifferences { get; set; } = [];
+
+    [Parameter]
+    public GameTypeRevisionResourcesDraft? ResourcesDraft { get; set; }
+
+    [Parameter]
+    public GameTypeRevisionHealthcheckDraft? HealthcheckDraft { get; set; }
 }

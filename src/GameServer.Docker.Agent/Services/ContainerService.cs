@@ -363,15 +363,27 @@ namespace GameServer.Docker.Agent.Services
             };
         }
 
-        public async Task<Models.ContainerListResponse> ListContainersAsync(CancellationToken cancellationToken = default)
+        public async Task<Models.ContainerListResponse> ListContainersAsync(string? label = null, bool all = false, CancellationToken cancellationToken = default)
         {
-            _logger.LogDebug("Listing containers on this node");
+            _logger.LogDebug("Listing containers on this node (label={Label}, all={All})", label, all);
 
-            var containers = await _dockerClient.Containers.ListContainersAsync(new ContainersListParameters
+            var parameters = new ContainersListParameters
             {
-                All = false // Only running containers
-            }, cancellationToken);
+                All = all
+            };
 
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                parameters.Filters = new Dictionary<string, IDictionary<string, bool>>
+                {
+                    ["label"] = new Dictionary<string, bool>
+                    {
+                        [label] = true
+                    }
+                };
+            }
+
+            var containers = await _dockerClient.Containers.ListContainersAsync(parameters, cancellationToken);
             var nodeId = Environment.GetEnvironmentVariable("NODE_ID") ?? "unknown";
 
             return new Models.ContainerListResponse
@@ -385,7 +397,8 @@ namespace GameServer.Docker.Agent.Services
                     Names = c.Names,
                     Image = c.Image,
                     State = c.State,
-                    Status = c.Status
+                    Status = c.Status,
+                    Labels = c.Labels ?? new Dictionary<string, string>()
                 }).ToList()
             };
         }

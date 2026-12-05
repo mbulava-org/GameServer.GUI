@@ -37,6 +37,11 @@ namespace GameServer.API.Models
         /// Whether this agent is running on a Docker Swarm manager node
         /// </summary>
         public bool IsManagerNode { get; set; }
+
+        /// <summary>
+        /// Labels assigned to the Docker Swarm node running this agent
+        /// </summary>
+        public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -60,6 +65,11 @@ namespace GameServer.API.Models
         /// Only manager nodes can perform service-level operations
         /// </summary>
         public bool IsManagerNode { get; set; }
+
+        /// <summary>
+        /// Labels assigned to the Docker Swarm node running this agent
+        /// </summary>
+        public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -68,9 +78,29 @@ namespace GameServer.API.Models
     public class AgentHeartbeatInfo
     {
         public string NodeId { get; set; } = string.Empty;
-        public List<string> ContainerIds { get; set; } = new();
-        public List<string> ServerIds { get; set; } = new();
+        public List<string>? ContainerIds { get; set; }
+        public List<string>? ServerIds { get; set; }
         public string Health { get; set; } = "healthy";
+        public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// Managed container identity details reported by an agent.
+    /// </summary>
+    public class AgentManagedContainerInfo
+    {
+        public string ContainerId { get; set; } = string.Empty;
+        public string ServerId { get; set; } = string.Empty;
+        public string ManagedLabelValue { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// Snapshot of managed containers currently running on an agent node.
+    /// </summary>
+    public class AgentManagedContainerSnapshot
+    {
+        public string NodeId { get; set; } = string.Empty;
+        public List<AgentManagedContainerInfo> Containers { get; set; } = new();
         public DateTime Timestamp { get; set; } = DateTime.UtcNow;
     }
 

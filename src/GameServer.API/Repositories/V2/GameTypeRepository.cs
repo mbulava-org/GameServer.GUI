@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GameServer.API.Models.V2;
+using GameServer.API.Services.V2;
 using Microsoft.EntityFrameworkCore;
 using DataV2 = GameServer.API.Data.V2;
 
@@ -209,8 +210,15 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
         }
 
         context.GameTypes.Remove(entity);
-        await context.SaveChangesAsync();
-        logger.LogInformation("Deleted V2 GameType {Key}", key);
+        try
+        {
+            await context.SaveChangesAsync();
+            logger.LogInformation("Deleted V2 GameType {Key}", key);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            logger.LogInformation("V2 GameType {Key} was already deleted concurrently", key);
+        }
     }
 
     public async Task<GameTypeRevision> AddRevisionAsync(string gameTypeKey, GameTypeRevision revision)
@@ -246,122 +254,176 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
     {
         ValidateRevision(revision);
 
-        var entity = await context.GameTypeRevisions
-            .Include(x => x.GameType)
-            .Include(x => x.Ports)
-            .Include(x => x.Volumes)
-            .Include(x => x.SettingDefinitions)
-                .ThenInclude(x => x.Metadata)
-                    .ThenInclude(x => x!.PortMappings)
-            .Include(x => x.WebHosts)
-            .AsSplitQuery()
-            .FirstOrDefaultAsync(x => x.Id == revision.Id && x.GameType.Key == gameTypeKey);
+        const int maxAttempts = 3;
 
-        if (entity is null)
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            throw new KeyNotFoundException($"V2 GameType revision '{revision.Id}' was not found for '{gameTypeKey}'");
-        }
+            var entity = await context.GameTypeRevisions
+                .Include(x => x.GameType)
+                .Include(x => x.Ports)
+                .Include(x => x.Volumes)
+                .Include(x => x.SettingDefinitions)
+                    .ThenInclude(x => x.Metadata)
+                        .ThenInclude(x => x!.PortMappings)
+                .Include(x => x.WebHosts)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(x => x.Id == revision.Id && x.GameType.Key == gameTypeKey);
 
-        var duplicateVersionTagExists = await context.GameTypeRevisions
-            .AnyAsync(x => x.GameTypeId == entity.GameTypeId
-                && x.Id != revision.Id
-                && x.VersionTag == revision.VersionTag
-                && x.ImageReference == revision.ImageReference);
-
-        if (duplicateVersionTagExists)
-        {
-            throw new InvalidOperationException($"Image reference '{revision.ImageReference}' with version tag '{revision.VersionTag}' already exists for '{gameTypeKey}'");
-        }
-
-        entity.VersionTag = revision.VersionTag;
-        entity.ImageReference = revision.ImageReference;
-        entity.ImageDigest = revision.ImageDigest;
-        entity.EnableTTY = revision.EnableTTY;
-        entity.ReadyLogPattern = revision.ReadyLogPattern;
-        entity.Notes = revision.Notes;
-        entity.IsPublished = revision.IsPublished;
-        entity.UiExtensionsJson = revision.UiExtensionsJson;
-
-        context.GameTypePorts.RemoveRange(entity.Ports);
-        context.GameTypeVolumes.RemoveRange(entity.Volumes);
-        context.GameTypeSettingDefinitions.RemoveRange(entity.SettingDefinitions);
-        context.GameTypeWebHosts.RemoveRange(entity.WebHosts);
-
-        entity.Ports = revision.Ports.Select(x => new DataV2.GameTypePortEntity
-        {
-            ContainerPort = x.ContainerPort,
-            Protocol = x.Protocol,
-            AdvertisedPort = x.AdvertisedPort,
-            Description = x.Description,
-            DisplayOrder = x.DisplayOrder
-        }).ToList();
-
-        entity.Volumes = revision.Volumes.Select(x => new DataV2.GameTypeVolumeEntity
-        {
-            Source = x.Source,
-            Description = x.Description,
-            DisplayOrder = x.DisplayOrder,
-            Usage = x.Usage,
-            MountType = x.MountType,
-            ReadOnly = x.ReadOnly,
-            OwnerUid = x.OwnerUid,
-            OwnerGid = x.OwnerGid,
-            OwnerUidVariable = x.OwnerUidVariable,
-            OwnerGidVariable = x.OwnerGidVariable,
-            Permissions = x.Permissions,
-            EnsureNfsPathExists = x.EnsureNfsPathExists,
-            Required = x.Required
-        }).ToList();
-
-        entity.SettingDefinitions = revision.SettingDefinitions.Select(x => new DataV2.GameTypeSettingDefinitionEntity
-        {
-            SettingKey = x.SettingKey,
-            DefaultValue = x.DefaultValue,
-            Description = x.Description,
-            DisplayOrder = x.DisplayOrder,
-            Metadata = x.Metadata is null ? null : new DataV2.GameTypeSettingMetadataEntity
+            if (entity is null)
             {
-                DataType = NormalizeDataType(x.Metadata.DataType),
-                Category = x.Metadata.Category,
-                IsRequired = x.Metadata.IsRequired,
-                CannotBeEmpty = x.Metadata.CannotBeEmpty,
-                Placeholder = x.Metadata.Placeholder,
-                ValidationPattern = x.Metadata.ValidationPattern,
-                ValidationMessage = x.Metadata.ValidationMessage,
-                AutoAllocatePort = x.Metadata.AutoAllocatePort,
-                ValidateRelatedPortsAvailability = x.Metadata.ValidateRelatedPortsAvailability,
-                AllowedValuesJson = NormalizeJson(x.Metadata.AllowedValuesJson),
-                ValueMappingsJson = NormalizeJson(x.Metadata.ValueMappingsJson),
-                PortMappings = x.Metadata.PortMappings.Select(pm => new DataV2.GameTypeSettingPortMappingEntity
-                {
-                    MappingRole = pm.MappingRole,
-                    RelationType = pm.RelationType,
-                    TargetContainerPort = pm.TargetContainerPort,
-                    TargetProtocol = pm.TargetProtocol,
-                    CalculationValue = pm.CalculationValue,
-                    IsRequired = pm.IsRequired,
-                    DisplayOrder = pm.DisplayOrder
-                }).ToList()
+                throw new KeyNotFoundException($"V2 GameType revision '{revision.Id}' was not found for '{gameTypeKey}'");
             }
-        }).ToList();
 
-        entity.WebHosts = revision.WebHosts.Select(x => new DataV2.GameTypeWebHostEntity
-        {
-            Name = x.Name,
-            Description = x.Description,
-            PathSegment = x.PathSegment,
-            ContainerPort = x.ContainerPort,
-            ContainerPortVariable = x.ContainerPortVariable,
-            EnabledWhen = x.EnabledWhen,
-            DisplayOrder = x.DisplayOrder
-        }).ToList();
+            var duplicateVersionTagExists = await context.GameTypeRevisions
+                .AnyAsync(x => x.GameTypeId == entity.GameTypeId
+                    && x.Id != revision.Id
+                    && x.VersionTag == revision.VersionTag
+                    && x.ImageReference == revision.ImageReference);
 
-        entity.GameType.UpdatedAt = DateTime.UtcNow;
+            if (duplicateVersionTagExists)
+            {
+                throw new InvalidOperationException($"Image reference '{revision.ImageReference}' with version tag '{revision.VersionTag}' already exists for '{gameTypeKey}'");
+            }
 
-        await context.SaveChangesAsync();
+            try
+            {
+                var strategy = context.Database.CreateExecutionStrategy();
+                await strategy.ExecuteAsync(async () =>
+                {
+                    using var transaction = await context.Database.BeginTransactionAsync();
 
-        logger.LogInformation("Updated V2 GameType revision {GameTypeKey}:{VersionTag}", gameTypeKey, revision.VersionTag);
-        return await GetRevisionAsync(entity.Id) ?? throw new InvalidOperationException("Failed to reload updated V2 GameTypeRevision");
+                    entity.VersionTag = revision.VersionTag;
+                    entity.ImageReference = revision.ImageReference;
+                    entity.ImageDigest = revision.ImageDigest;
+                    entity.EnableTTY = revision.EnableTTY;
+                    entity.ReadyLogPattern = revision.ReadyLogPattern;
+                    entity.Notes = revision.Notes;
+                    entity.IsPublished = revision.IsPublished;
+                    entity.UiExtensionsJson = revision.UiExtensionsJson;
+                    entity.ResourcesJson = revision.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(revision.Resources);
+                    entity.HealthcheckJson = revision.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(revision.Healthcheck);
+                    entity.GameType.UpdatedAt = DateTime.UtcNow;
+
+                    // Remove old child entities and flush deletes to the database first
+                    // to avoid unique key collisions (e.g. IX_GameTypeSettingDefinitions_GameTypeRevisionId_SettingKey)
+                    context.GameTypePorts.RemoveRange(entity.Ports);
+                    context.GameTypeVolumes.RemoveRange(entity.Volumes);
+                    context.GameTypeSettingDefinitions.RemoveRange(entity.SettingDefinitions);
+                    context.GameTypeWebHosts.RemoveRange(entity.WebHosts);
+                    await context.SaveChangesAsync();
+
+                    // Clear tracked navigation collections in memory
+                    entity.Ports.Clear();
+                    entity.Volumes.Clear();
+                    entity.SettingDefinitions.Clear();
+                    entity.WebHosts.Clear();
+
+                    // Add new child entities
+                    foreach (var p in revision.Ports.Select(x => new DataV2.GameTypePortEntity
+                    {
+                        GameTypeRevisionId = entity.Id,
+                        ContainerPort = x.ContainerPort,
+                        Protocol = x.Protocol,
+                        AdvertisedPort = x.AdvertisedPort,
+                        Description = x.Description,
+                        DisplayOrder = x.DisplayOrder
+                    }))
+                    {
+                        entity.Ports.Add(p);
+                    }
+
+                    foreach (var v in revision.Volumes.Select(x => new DataV2.GameTypeVolumeEntity
+                    {
+                        GameTypeRevisionId = entity.Id,
+                        Source = x.Source,
+                        Description = x.Description,
+                        DisplayOrder = x.DisplayOrder,
+                        Usage = x.Usage,
+                        MountType = x.MountType,
+                        ReadOnly = x.ReadOnly,
+                        OwnerUid = x.OwnerUid,
+                        OwnerGid = x.OwnerGid,
+                        OwnerUidVariable = x.OwnerUidVariable,
+                        OwnerGidVariable = x.OwnerGidVariable,
+                        Permissions = x.Permissions,
+                        EnsureNfsPathExists = x.EnsureNfsPathExists,
+                        Required = x.Required,
+                        TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
+                    }))
+                    {
+                        entity.Volumes.Add(v);
+                    }
+
+                    foreach (var s in revision.SettingDefinitions.Select(x => new DataV2.GameTypeSettingDefinitionEntity
+                    {
+                        GameTypeRevisionId = entity.Id,
+                        SettingKey = x.SettingKey,
+                        DefaultValue = x.DefaultValue,
+                        Description = x.Description,
+                        DisplayOrder = x.DisplayOrder,
+                        Metadata = x.Metadata is null ? null : new DataV2.GameTypeSettingMetadataEntity
+                        {
+                            DataType = NormalizeDataType(x.Metadata.DataType),
+                            Category = x.Metadata.Category,
+                            IsRequired = x.Metadata.IsRequired,
+                            CannotBeEmpty = x.Metadata.CannotBeEmpty,
+                            Placeholder = x.Metadata.Placeholder,
+                            ValidationPattern = x.Metadata.ValidationPattern,
+                            ValidationMessage = x.Metadata.ValidationMessage,
+                            AutoAllocatePort = x.Metadata.AutoAllocatePort,
+                            ValidateRelatedPortsAvailability = x.Metadata.ValidateRelatedPortsAvailability,
+                            AllowedValuesJson = NormalizeJson(x.Metadata.AllowedValuesJson),
+                            ValueMappingsJson = NormalizeJson(x.Metadata.ValueMappingsJson),
+                            PortMappings = x.Metadata.PortMappings.Select(pm => new DataV2.GameTypeSettingPortMappingEntity
+                            {
+                                MappingRole = pm.MappingRole,
+                                RelationType = pm.RelationType,
+                                TargetContainerPort = pm.TargetContainerPort,
+                                TargetProtocol = pm.TargetProtocol,
+                                CalculationValue = pm.CalculationValue,
+                                IsRequired = pm.IsRequired,
+                                DisplayOrder = pm.DisplayOrder
+                            }).ToList()
+                        }
+                    }))
+                    {
+                        entity.SettingDefinitions.Add(s);
+                    }
+
+                    foreach (var w in revision.WebHosts.Select(x => new DataV2.GameTypeWebHostEntity
+                    {
+                        GameTypeRevisionId = entity.Id,
+                        Name = x.Name,
+                        Description = x.Description,
+                        PathSegment = x.PathSegment,
+                        ContainerPort = x.ContainerPort,
+                        ContainerPortVariable = x.ContainerPortVariable,
+                        EnabledWhen = x.EnabledWhen,
+                        DisplayOrder = x.DisplayOrder
+                    }))
+                    {
+                        entity.WebHosts.Add(w);
+                    }
+
+                    await context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                });
+
+                logger.LogInformation("Updated V2 GameType revision {GameTypeKey}:{VersionTag}", gameTypeKey, revision.VersionTag);
+                return await GetRevisionAsync(entity.Id) ?? throw new InvalidOperationException("Failed to reload updated V2 GameTypeRevision");
+            }
+            catch (DbUpdateConcurrencyException ex) when (attempt < maxAttempts)
+            {
+                logger.LogWarning(ex,
+                    "Concurrency conflict while updating V2 GameType revision {GameTypeKey}:{RevisionId} on attempt {Attempt}; retrying.",
+                    gameTypeKey,
+                    revision.Id,
+                    attempt);
+                context.ChangeTracker.Clear();
+            }
+        }
+
+        throw new DbUpdateConcurrencyException($"Failed to update V2 GameType revision '{revision.Id}' for '{gameTypeKey}' due to concurrent modifications.");
     }
 
     public async Task SetCurrentRevisionAsync(string gameTypeKey, int revisionId)
@@ -423,14 +485,39 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
             throw new InvalidOperationException("GameType key is required");
         }
 
+        if (gameType.Key.Length > 100)
+        {
+            throw new ArgumentException("GameType key cannot exceed 100 characters");
+        }
+
         if (string.IsNullOrWhiteSpace(gameType.DisplayName))
         {
             throw new InvalidOperationException("GameType display name is required");
         }
 
+        if (gameType.DisplayName.Length > 200)
+        {
+            throw new ArgumentException("GameType display name cannot exceed 200 characters");
+        }
+
         if (string.IsNullOrWhiteSpace(gameType.Type))
         {
             throw new InvalidOperationException("GameType type is required");
+        }
+
+        if (gameType.Type.Length > 50)
+        {
+            throw new ArgumentException("GameType type cannot exceed 50 characters");
+        }
+
+        if (gameType.ThumbnailUrl?.Length > 500)
+        {
+            throw new ArgumentException("GameType thumbnail URL cannot exceed 500 characters");
+        }
+
+        if (gameType.DocumentationUrl?.Length > 500)
+        {
+            throw new ArgumentException("GameType documentation URL cannot exceed 500 characters");
         }
 
         foreach (var revision in gameType.Revisions)
@@ -446,9 +533,29 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
             throw new InvalidOperationException("Revision version tag is required");
         }
 
+        if (revision.VersionTag.Length > 100)
+        {
+            throw new ArgumentException("Revision version tag cannot exceed 100 characters");
+        }
+
         if (string.IsNullOrWhiteSpace(revision.ImageReference))
         {
             throw new InvalidOperationException("Revision image reference is required");
+        }
+
+        if (revision.ImageReference.Length > 500)
+        {
+            throw new ArgumentException("Revision image reference cannot exceed 500 characters");
+        }
+
+        if (revision.ImageDigest?.Length > 250)
+        {
+            throw new ArgumentException("Revision image digest cannot exceed 250 characters");
+        }
+
+        if (revision.ReadyLogPattern?.Length > 500)
+        {
+            throw new ArgumentException("Revision ready log pattern cannot exceed 500 characters");
         }
 
         if (revision.Ports.Count > 0 && revision.Ports.Count(x => x.AdvertisedPort) != 1)
@@ -507,6 +614,10 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
             IsPublished = entity.IsPublished,
             CreatedAt = entity.CreatedAt,
             UiExtensionsJson = entity.UiExtensionsJson,
+            ResourcesJson = entity.ResourcesJson,
+            Resources = GameTypeResourcesSerializer.ParseModel(entity.ResourcesJson),
+            HealthcheckJson = entity.HealthcheckJson,
+            Healthcheck = GameTypeHealthcheckSerializer.ParseModel(entity.HealthcheckJson),
             GameType = gameType,
             Ports = entity.Ports.OrderBy(x => x.DisplayOrder).Select(x => new GameTypePort
             {
@@ -532,7 +643,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = entity.SettingDefinitions.OrderBy(x => x.DisplayOrder).Select(x => new GameTypeSettingDefinition
             {
@@ -594,6 +706,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
             Notes = model.Notes,
             IsPublished = model.IsPublished,
             UiExtensionsJson = model.UiExtensionsJson,
+            ResourcesJson = model.ResourcesJson ?? GameTypeResourcesSerializer.Serialize(model.Resources),
+            HealthcheckJson = model.HealthcheckJson ?? GameTypeHealthcheckSerializer.Serialize(model.Healthcheck),
             CreatedAt = model.CreatedAt == default ? DateTime.UtcNow : model.CreatedAt,
             Ports = model.Ports.Select(x => new DataV2.GameTypePortEntity
             {
@@ -617,7 +731,8 @@ public class GameTypeRepository(DataV2.GameServerV2DbContext context, ILogger<Ga
                 OwnerGidVariable = x.OwnerGidVariable,
                 Permissions = x.Permissions,
                 EnsureNfsPathExists = x.EnsureNfsPathExists,
-                Required = x.Required
+                Required = x.Required,
+                TargetType = string.IsNullOrWhiteSpace(x.TargetType) ? "Auto" : x.TargetType
             }).ToList(),
             SettingDefinitions = model.SettingDefinitions.Select(x => new DataV2.GameTypeSettingDefinitionEntity
             {

@@ -106,6 +106,7 @@ namespace GameServer.Docker.Agent.Models
         public string Image { get; set; } = string.Empty;
         public string State { get; set; } = string.Empty;
         public string Status { get; set; } = string.Empty;
+        public IDictionary<string, string> Labels { get; set; } = new Dictionary<string, string>();
     }
 
     /// <summary>

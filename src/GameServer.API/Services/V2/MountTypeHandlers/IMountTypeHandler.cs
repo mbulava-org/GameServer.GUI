@@ -54,6 +54,28 @@ public sealed record VolumeProvisioningSpec
 
     /// <summary>When true, the target directory is ensured to exist before deploy (nfs).</summary>
     public bool EnsureNfsPathExists { get; init; }
+
+    /// <summary>Target type: Auto (default), Folder, or File.</summary>
+    public string TargetType { get; init; } = "Auto";
+
+    /// <summary>Optional container image reference (used to extract default files if missing).</summary>
+    public string? ImageReference { get; init; }
+
+    /// <summary>
+    /// Determines whether this volume should be treated as a single-file bind or a directory mount.
+    /// Evaluates TargetType ("File", "Folder", or "Auto"). Under "Auto", checks if the path has a file extension.
+    /// </summary>
+    public bool IsFileBind
+    {
+        get
+        {
+            if (string.Equals(TargetType, "File", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(TargetType, "Folder", StringComparison.OrdinalIgnoreCase)) return false;
+
+            var cleanPath = (ContainerPath ?? string.Empty).TrimEnd('/', '\\');
+            return Path.HasExtension(cleanPath);
+        }
+    }
 }
 
 /// <summary>

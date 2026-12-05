@@ -54,6 +54,22 @@ public sealed record GameTypeRevision
     /// </summary>
     public string? UiExtensionsJson { get; init; }
 
+    /// <summary>
+    /// JSON-serialized <c>GameTypeRevisionResources</c> declaring CPU, memory reservations/limits,
+    /// pids limits, and placement constraints for servers running this revision.
+    /// </summary>
+    public string? ResourcesJson { get; init; }
+
+    public GameTypeRevisionResources? Resources { get; init; }
+
+    /// <summary>
+    /// JSON-serialized <c>GameTypeRevisionHealthcheck</c> declaring start_period, interval, timeout,
+    /// retries, custom test command, or disabling container healthcheck.
+    /// </summary>
+    public string? HealthcheckJson { get; init; }
+
+    public GameTypeRevisionHealthcheck? Healthcheck { get; init; }
+
     public GameType? GameType { get; set; }
 
     public List<GameTypePort> Ports { get; init; } = [];
@@ -122,6 +138,12 @@ public sealed record GameTypeVolume
     public bool EnsureNfsPathExists { get; init; }
 
     public bool Required { get; init; } = true;
+
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// Determines whether the path is treated as a directory mount or single-file bind.
+    /// </summary>
+    public string TargetType { get; init; } = "Auto";
 }
 
 public sealed record GameServerVolume
@@ -156,6 +178,11 @@ public sealed record GameServerVolume
     public string? DriverOptionsJson { get; init; }
 
     public bool IsProvisioned { get; init; }
+
+    /// <summary>
+    /// Type of target: Auto (default), Folder, or File.
+    /// </summary>
+    public string TargetType { get; init; } = "Auto";
 
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
@@ -261,4 +288,62 @@ public enum VolumeMountType
     Volume = 0,
     Bind = 1,
     Tmpfs = 2
+}
+
+public sealed record GameTypeRevisionResources
+{
+    public decimal? CpuReservationCores { get; init; }
+
+    public decimal? CpuLimitCores { get; init; }
+
+    public long? MemoryReservationBytes { get; init; }
+
+    public long? MemoryLimitBytes { get; init; }
+
+    public string? MemoryReservationVariable { get; init; }
+
+    public string? MemoryLimitVariable { get; init; }
+
+    public long? PidsLimit { get; init; }
+
+    public ulong? MaxReplicasPerNode { get; init; }
+
+    public List<PlacementConstraint> Constraints { get; init; } = [];
+
+    public List<PlacementPreference> Preferences { get; init; } = [];
+}
+
+public sealed record PlacementConstraint
+{
+    public string Target { get; init; } = string.Empty;
+
+    public string Operator { get; init; } = "==";
+
+    public string Value { get; init; } = string.Empty;
+}
+
+public sealed record PlacementPreference
+{
+    public string Strategy { get; init; } = "spread";
+
+    public string Descriptor { get; init; } = string.Empty;
+}
+
+public sealed record GameTypeRevisionHealthcheck
+{
+    public bool Disable { get; init; }
+
+    public string? TestType { get; init; }
+
+    public string? TestCommand { get; init; }
+
+    public int? IntervalSeconds { get; init; }
+
+    public int? TimeoutSeconds { get; init; }
+
+    public int? StartPeriodSeconds { get; init; }
+
+    public int? StartIntervalSeconds { get; init; }
+
+    public long? Retries { get; init; }
 }

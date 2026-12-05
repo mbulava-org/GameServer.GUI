@@ -87,6 +87,27 @@ public sealed record GameTypeRevision
     /// </summary>
     public List<GameTypeUiExtensionDescriptor> UiExtensions { get; init; } = [];
 
+    /// <summary>
+    /// Raw JSON representation of CPU, memory reservations/limits, pids limits,
+    /// and placement constraints attached to this revision.
+    /// </summary>
+    public string? ResourcesJson { get; init; }
+
+    /// <summary>
+    /// Typed view of <see cref="ResourcesJson"/> as parsed by the API.
+    /// </summary>
+    public GameTypeRevisionResources? Resources { get; init; }
+
+    /// <summary>
+    /// Raw JSON representation of container healthcheck configuration (start_period, interval, timeout, retries, test command).
+    /// </summary>
+    public string? HealthcheckJson { get; init; }
+
+    /// <summary>
+    /// Typed view of <see cref="HealthcheckJson"/> as parsed by the API.
+    /// </summary>
+    public GameTypeRevisionHealthcheck? Healthcheck { get; init; }
+
     public List<GameTypePort> Ports { get; init; } = [];
 
     public List<GameTypeVolume> Volumes { get; init; } = [];
@@ -140,6 +161,8 @@ public sealed record GameTypeVolume
     public bool EnsureNfsPathExists { get; init; }
 
     public bool Required { get; init; } = true;
+
+    public string TargetType { get; init; } = "Auto";
 }
 
 public sealed record GameTypeSettingDefinition
@@ -253,4 +276,62 @@ public sealed record SaveGameTypeRequest
     public string? DocumentationUrl { get; init; }
 
     public bool IsActive { get; init; } = true;
+}
+
+public sealed record GameTypeRevisionResources
+{
+    public decimal? CpuReservationCores { get; init; }
+
+    public decimal? CpuLimitCores { get; init; }
+
+    public long? MemoryReservationBytes { get; init; }
+
+    public long? MemoryLimitBytes { get; init; }
+
+    public string? MemoryReservationVariable { get; init; }
+
+    public string? MemoryLimitVariable { get; init; }
+
+    public long? PidsLimit { get; init; }
+
+    public ulong? MaxReplicasPerNode { get; init; }
+
+    public List<PlacementConstraint> Constraints { get; init; } = [];
+
+    public List<PlacementPreference> Preferences { get; init; } = [];
+}
+
+public sealed record PlacementConstraint
+{
+    public string Target { get; init; } = string.Empty;
+
+    public string Operator { get; init; } = "==";
+
+    public string Value { get; init; } = string.Empty;
+}
+
+public sealed record PlacementPreference
+{
+    public string Strategy { get; init; } = "spread";
+
+    public string Descriptor { get; init; } = string.Empty;
+}
+
+public sealed record GameTypeRevisionHealthcheck
+{
+    public bool Disable { get; init; }
+
+    public string? TestType { get; init; }
+
+    public string? TestCommand { get; init; }
+
+    public int? IntervalSeconds { get; init; }
+
+    public int? TimeoutSeconds { get; init; }
+
+    public int? StartPeriodSeconds { get; init; }
+
+    public int? StartIntervalSeconds { get; init; }
+
+    public long? Retries { get; init; }
 }

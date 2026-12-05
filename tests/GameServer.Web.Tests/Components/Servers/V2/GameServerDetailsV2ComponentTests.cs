@@ -43,6 +43,9 @@ public sealed class GameServerDetailsV2ComponentTests : BunitContext
         thumbnailCache
             .Setup(t => t.GetCachedThumbnailUrlAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string? url, CancellationToken _) => url);
+        serverApi
+            .Setup(a => a.CheckImageUpdateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerImageUpdateStatus());
     }
 
     [Fact]
@@ -86,6 +89,39 @@ public sealed class GameServerDetailsV2ComponentTests : BunitContext
             Assert.Contains("Running", cut.Markup);
             Assert.Contains("Overview", cut.Markup);
         });
+    }
+
+    [Fact]
+    public void GameServerDetailsV2_WhenLoaded_ShouldDefaultToSettingsTabAndNotInitializeLogsTab()
+    {
+        var server = new GameServerDetail
+        {
+            ServerId = "srv-settings",
+            Name = "Settings First Server",
+            GameTypeDisplayName = "Valheim",
+            RevisionVersionTag = "1.0",
+            ServiceName = "settings-first",
+            Status = "Running",
+            Settings =
+            [
+                new GameServerSetting { SettingKey = "SERVER_NAME", Value = "Settings First" }
+            ]
+        };
+
+        serverApi.Setup(a => a.GetByServerIdAsync("srv-settings", It.IsAny<CancellationToken>())).ReturnsAsync(server);
+        serverApi.Setup(a => a.ValidateAsync(It.IsAny<SaveGameServerRequest>(), It.IsAny<CancellationToken>())).ReturnsAsync(new GameServerValidationResult { IsValid = true, Issues = [] });
+
+        var cut = Render<GameServerDetailsV2>(parameters => parameters.Add(p => p.ServerId, "srv-settings"));
+
+        cut.WaitForAssertion(() =>
+        {
+            var settingsIndex = cut.Markup.IndexOf("Settings", StringComparison.Ordinal);
+            var liveMonitorIndex = cut.Markup.IndexOf("Live Monitor", StringComparison.Ordinal);
+            Assert.True(settingsIndex >= 0 && liveMonitorIndex >= 0 && settingsIndex < liveMonitorIndex);
+            Assert.Contains("Effective Settings", cut.Markup);
+        });
+
+        serverApi.Verify(a => a.GetInstancesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -289,10 +325,10 @@ public sealed class GameServerDetailsV2ComponentTests : BunitContext
         gameTypeApi.Setup(a => a.GetByKeyAsync("valheim", It.IsAny<CancellationToken>())).ReturnsAsync(gameType);
         serverApi.Setup(a => a.ValidateAsync(It.IsAny<SaveGameServerRequest>(), It.IsAny<CancellationToken>())).ReturnsAsync(new GameServerValidationResult { IsValid = true, Issues = [] });
 
-        // Act - Open to Settings tab (index 5)
+        // Act - Open to Settings tab (index 0)
         var cut = Render<GameServerDetailsV2>(parameters => parameters
             .Add(p => p.ServerId, "srv-pwd")
-            .Add(p => p.SelectedTabIndex, 5));
+            .Add(p => p.SelectedTabIndex, 0));
 
         // Assert - Password should initially be masked
         cut.WaitForAssertion(() =>
@@ -311,6 +347,39 @@ public sealed class GameServerDetailsV2ComponentTests : BunitContext
         {
             Assert.Contains("SuperSecret123", cut.Markup);
             Assert.NotNull(cut.Find("button[title='Hide Password']"));
+        });
+    }
+
+    [Fact]
+    public void GameServerDetailsV2_WhenUpdateAvailable_ShouldRenderUpdateAvailableBadgeAndButton()
+    {
+        // Arrange
+        var server = new GameServerDetail
+        {
+            ServerId = "srv-update",
+            Name = "Server with Update",
+            GameTypeDisplayName = "7 Days to Die",
+            Status = "Running",
+            IsUpdateAvailable = true,
+            RevisionImageReference = "vinanrra/7dtd-server",
+            RevisionVersionTag = "latest"
+        };
+
+        serverApi.Setup(a => a.GetByServerIdAsync("srv-update", It.IsAny<CancellationToken>())).ReturnsAsync(server);
+        serverApi.Setup(a => a.CheckImageUpdateAsync("srv-update", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ContainerImageUpdateStatus { ServerId = "srv-update", IsUpdateAvailable = true });
+        serverApi.Setup(a => a.ValidateAsync(It.IsAny<SaveGameServerRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GameServerValidationResult { IsValid = true, Issues = [] });
+
+        // Act
+        var cut = Render<GameServerDetailsV2>(parameters => parameters.Add(p => p.ServerId, "srv-update"));
+
+        // Assert
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Update Available", cut.Markup);
+            Assert.Contains("Update Container", cut.Markup);
+            Assert.Contains("New Container Release Available", cut.Markup);
         });
     }
 }

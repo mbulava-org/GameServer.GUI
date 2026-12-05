@@ -45,9 +45,9 @@ namespace GameServer.Docker.Agent.Interfaces
         Task<Models.ContainerInspectResponse> InspectContainerAsync(string containerId, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// List all running containers on this node
+        /// List containers on this node with optional label filter and all (including non-running) flag
         /// </summary>
-        Task<Models.ContainerListResponse> ListContainersAsync(CancellationToken cancellationToken = default);
+        Task<Models.ContainerListResponse> ListContainersAsync(string? label = null, bool all = false, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// List files and directories within a container path

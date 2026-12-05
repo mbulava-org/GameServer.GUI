@@ -167,22 +167,61 @@ public sealed class ServerLogAggregator : IServerLogAggregator, IAsyncDisposable
                     return;
                 }
 
-                var agent = await discovery.GetAgentForServerAsync(_serverId).ConfigureAwait(false);
+                var resourceMonitor = scope.ServiceProvider.GetService<IServerResourceMonitor>();
+                Models.NodeAgentEndpoint? agent = null;
+                string? containerId = null;
+
+                // Retry resolution for servers that are starting up and may take a moment for the container and agent to register
+                for (var attempt = 0; attempt < 12 && !cancellationToken.IsCancellationRequested; attempt++)
+                {
+                    // Strategy 1: Check resource monitor for active container IDs
+                    if (resourceMonitor != null)
+                    {
+                        var snapshot = await resourceMonitor.GetSnapshotAsync(_serverId, cancellationToken).ConfigureAwait(false);
+                        var activeContainerId = snapshot?.ContainerIds?.FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(activeContainerId))
+                        {
+                            agent = await discovery.GetAgentForContainerAsync(activeContainerId).ConfigureAwait(false);
+                            if (agent != null)
+                            {
+                                containerId = activeContainerId;
+                                break;
+                            }
+                        }
+                    }
+
+                    // Strategy 2: Check discovery for server
+                    agent = await discovery.GetAgentForServerAsync(_serverId).ConfigureAwait(false);
+                    if (agent != null)
+                    {
+                        if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+                        {
+                            containerId = _serverId;
+                            break;
+                        }
+
+                        containerId = await Hubs.ServerLogsHub.ResolveContainerIdAsync(agent, _serverId, cancellationToken).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(containerId))
+                        {
+                            break;
+                        }
+                    }
+
+                    if (attempt < 11)
+                    {
+                        await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 if (agent is null)
                 {
-                    _logger.LogWarning("Cannot aggregate logs: no agent for server {ServerId}", _serverId);
+                    _logger.LogWarning("Cannot aggregate logs: no agent found for server {ServerId}", _serverId);
                     return;
                 }
 
-                string? targetId;
-                if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
-                {
-                    targetId = _serverId;
-                }
-                else
-                {
-                    targetId = await Hubs.ServerLogsHub.ResolveContainerIdAsync(agent, _serverId, cancellationToken).ConfigureAwait(false) ?? _serverId;
-                }
+                var targetId = string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase)
+                    ? _serverId
+                    : containerId;
 
                 if (string.IsNullOrWhiteSpace(targetId))
                 {

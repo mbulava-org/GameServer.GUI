@@ -16,7 +16,11 @@ public sealed class GameServersController(
     Repositories.V2.IGameServerResourceUtilizationRepository? resourceUtilizationRepository = null,
     IGameServerResourceCollector? resourceCollector = null,
     Interfaces.IServerResourceMonitor? resourceMonitor = null,
-    Repositories.V2.IGroupRepository? groupRepository = null) : ControllerBase
+    Repositories.V2.IGroupRepository? groupRepository = null,
+    Interfaces.IServiceOperations? serviceOperations = null,
+    Services.NodeAgentClient? nodeAgentClient = null,
+    Interfaces.INodeAgentDiscovery? nodeAgentDiscovery = null,
+    IContainerImageUpdateService? imageUpdateService = null) : ControllerBase
 {
     /// <summary>
     /// Gets the V2 GameServer list.
@@ -35,6 +39,22 @@ public sealed class GameServersController(
                 var accessibleSet = accessibleServerIds.ToHashSet();
                 servers = servers.Where(s => accessibleSet.Contains(s.ServerId)).ToList();
             }
+        }
+
+        if (imageUpdateService is not null)
+        {
+            servers = servers.Select(s =>
+            {
+                var cached = imageUpdateService.GetCachedUpdateStatus(s.ServerId);
+                return cached is not null
+                    ? s with
+                    {
+                        IsUpdateAvailable = cached.IsUpdateAvailable,
+                        ImageDigest = cached.CurrentDigest,
+                        LatestImageDigest = cached.LatestDigest
+                    }
+                    : s;
+            }).ToList();
         }
 
         return Ok(servers);
@@ -59,6 +79,21 @@ public sealed class GameServersController(
         {
             logger.LogDebug("V2 game server '{ServerId}' was not found", serverId);
             return NotFound();
+        }
+
+        if (imageUpdateService is not null)
+        {
+            var cached = imageUpdateService.GetCachedUpdateStatus(serverId);
+            if (cached is not null)
+            {
+                server = server with
+                {
+                    IsUpdateAvailable = cached.IsUpdateAvailable,
+                    ImageDigest = cached.CurrentDigest,
+                    LatestImageDigest = cached.LatestDigest,
+                    ImageUpdateStatus = cached
+                };
+            }
         }
 
         return Ok(server);
@@ -138,26 +173,41 @@ public sealed class GameServersController(
 
             if (request.InitialGroupId.HasValue && groupRepository is not null)
             {
-                if (!User.IsInRole("Admin"))
-                {
-                    if (currentUserId is null)
-                    {
-                        return Forbid();
-                    }
-
-                    var userGroupIds = await groupRepository.GetUserGroupIdsAsync(currentUserId.Value, cancellationToken).ConfigureAwait(false);
-                    if (!userGroupIds.Contains(request.InitialGroupId.Value))
-                    {
-                        return Forbid();
-                    }
-                }
-
+                if (!User.IsInRole("Admin"))
+
+                {
+
+                    if (currentUserId is null)
+
+                    {
+
+                        return Forbid();
+
+                    }
+
+
+
+                    var userGroupIds = await groupRepository.GetUserGroupIdsAsync(currentUserId.Value, cancellationToken).ConfigureAwait(false);
+
+                    if (!userGroupIds.Contains(request.InitialGroupId.Value))
+
+                    {
+
+                        return Forbid();
+
+                    }
+
+                }
+
+
+
                 var accessLevel = string.Equals(request.InitialGroupAccessLevel, "View", StringComparison.OrdinalIgnoreCase) ? "View" : "Edit";
                 await groupRepository.AddOrUpdateServerAccessAsync(
                     request.InitialGroupId.Value,
                     created.ServerId,
                     accessLevel,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false);
+
             }
 
             return CreatedAtAction(nameof(GetByServerId), new { serverId = created.ServerId }, created);
@@ -324,16 +374,17 @@ public sealed class GameServersController(
     }
 
     /// <summary>
-    /// Gets the historical resource utilization records for a V2 GameServer.
+    /// Gets calculated historical resource utilization points for a V2 GameServer.
     /// </summary>
     [HttpGet("{serverId}/resources/history")]
-    [ProducesResponseType(200, Type = typeof(IEnumerable<GameServerResourceHistoryDto>))]
+    [ProducesResponseType(200, Type = typeof(GameServerCalculatedResourceHistoryDto))]
     [ProducesResponseType(403)]
-    public async Task<ActionResult<IReadOnlyList<GameServerResourceHistoryDto>>> GetResourceHistory(
+    public async Task<ActionResult<GameServerCalculatedResourceHistoryDto>> GetResourceHistory(
         string serverId,
         [FromQuery] DateTime? from = null,
         [FromQuery] DateTime? to = null,
-        [FromQuery] int limit = 5000,
+        [FromQuery] int maxDataPoints = 5000,
+        [FromQuery] string calculation = "avg",
         CancellationToken cancellationToken = default)
     {
         if (serverAuthorizationService is not null && !await serverAuthorizationService.CanViewServerAsync(User, serverId, cancellationToken))
@@ -341,31 +392,78 @@ public sealed class GameServersController(
             return Forbid();
         }
 
-        if (resourceUtilizationRepository is null)
+        if (to.HasValue && from.HasValue && to.Value < from.Value)
         {
-            return Ok(Array.Empty<GameServerResourceHistoryDto>());
+            return BadRequest("The 'to' timestamp must be greater than or equal to 'from'.");
         }
 
-        var records = await resourceUtilizationRepository.GetHistoryAsync(serverId, from, to, limit, cancellationToken);
-        var dtos = records.Select(r => new GameServerResourceHistoryDto
-        {
-            Id = r.Id,
-            ServerId = r.ServerId,
-            Timestamp = r.Timestamp,
-            CpuUsagePercent = r.CpuUsagePercent,
-            MemoryUsageBytes = r.MemoryUsageBytes,
-            MemoryLimitBytes = r.MemoryLimitBytes,
-            MemoryUsagePercent = r.MemoryUsagePercent,
-            NetworkRxBytes = r.NetworkRxBytes,
-            NetworkTxBytes = r.NetworkTxBytes,
-            BlockReadBytes = r.BlockReadBytes,
-            BlockWriteBytes = r.BlockWriteBytes,
-            DesiredReplicas = r.DesiredReplicas,
-            RunningReplicas = r.RunningReplicas,
-            ContainerId = r.ContainerId
-        }).ToList();
+        const int maxAllowed = 10000;
+        maxDataPoints = Math.Clamp(maxDataPoints, 1, maxAllowed);
 
-        return Ok(dtos);
+        var normalizedCalculation = calculation?.Trim() ?? string.Empty;
+        var supportedCalculations = Enum.GetNames<Repositories.V2.ResourceHistoryCalculation>();
+        if (string.IsNullOrWhiteSpace(normalizedCalculation) ||
+            int.TryParse(normalizedCalculation, out _) ||
+            !supportedCalculations.Any(name => name.Equals(normalizedCalculation, StringComparison.OrdinalIgnoreCase)))
+        {
+            var supportedValues = string.Join(
+                ", ",
+                supportedCalculations.Select(v => v.ToLowerInvariant()));
+            return BadRequest($"Invalid calculation '{calculation}'. Supported values: {supportedValues}.");
+        }
+
+        var parsedCalculation = Enum.Parse<Repositories.V2.ResourceHistoryCalculation>(normalizedCalculation, ignoreCase: true);
+
+        if (resourceUtilizationRepository is null)
+        {
+            return Ok(new GameServerCalculatedResourceHistoryDto
+            {
+                ServerId = serverId,
+                MaxDataPoints = maxDataPoints,
+                Calculation = parsedCalculation.ToString().ToLowerInvariant(),
+                Points = []
+            });
+        }
+
+        var result = await resourceUtilizationRepository.GetCalculatedHistoryAsync(
+            serverId,
+            from,
+            to,
+            maxDataPoints,
+            parsedCalculation,
+            cancellationToken);
+
+        var dto = new GameServerCalculatedResourceHistoryDto
+        {
+            ServerId = result.ServerId,
+            ActualFromUtc = result.ActualFromUtc,
+            ActualToUtc = result.ActualToUtc,
+            EffectiveBucketWidthMs = result.EffectiveBucketWidthMs,
+            MaxDataPoints = result.MaxDataPoints,
+            Calculation = parsedCalculation.ToString().ToLowerInvariant(),
+            RawSampleCount = result.RawSampleCount,
+            RatesIncomplete = result.RatesIncomplete,
+            TotalsIncomplete = result.TotalsIncomplete,
+            Points = result.Points.Select(p => new GameServerCalculatedResourceHistoryPointDto
+            {
+                Timestamp = p.Timestamp,
+                SampleCount = p.SampleCount,
+                CpuUsagePercent = p.CpuUsagePercent,
+                MemoryUsageBytes = p.MemoryUsageBytes,
+                MemoryLimitBytes = p.MemoryLimitBytes,
+                MemoryUsagePercent = p.MemoryUsagePercent,
+                NetworkRxKBps = p.NetworkRxKBps,
+                NetworkTxKBps = p.NetworkTxKBps,
+                BlockReadKBps = p.BlockReadKBps,
+                BlockWriteKBps = p.BlockWriteKBps,
+                NetworkRxTotalBytes = p.NetworkRxTotalBytes,
+                NetworkTxTotalBytes = p.NetworkTxTotalBytes,
+                BlockReadTotalBytes = p.BlockReadTotalBytes,
+                BlockWriteTotalBytes = p.BlockWriteTotalBytes
+            }).ToList()
+        };
+
+        return Ok(dto);
     }
 
     /// <summary>
@@ -557,5 +655,262 @@ public sealed class GameServersController(
         }
 
         return Ok(refreshed);
+    }
+
+    /// <summary>
+    /// Checks for a new release of the container image tag at the source registry.
+    /// </summary>
+    [HttpGet("{serverId}/image-update")]
+    [ProducesResponseType(200, Type = typeof(ContainerImageUpdateStatusDto))]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    public async Task<ActionResult<ContainerImageUpdateStatusDto>> CheckImageUpdate(string serverId, CancellationToken cancellationToken = default)
+    {
+        if (serverAuthorizationService is not null && !await serverAuthorizationService.CanViewServerAsync(User, serverId, cancellationToken))
+        {
+            return Forbid();
+        }
+
+        if (imageUpdateService is null)
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            var status = await imageUpdateService.CheckImageUpdateAsync(serverId, cancellationToken);
+            return Ok(status);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+    }
+
+    /// <summary>
+    /// Updates the container to the latest image tag release and redeploys the service.
+    /// </summary>
+    [HttpPost("{serverId}/update-image")]
+    [ProducesResponseType(200, Type = typeof(GameServerDetailDto))]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    public async Task<ActionResult<GameServerDetailDto>> UpdateContainerImage(string serverId, CancellationToken cancellationToken = default)
+    {
+        if (serverAuthorizationService is not null && !await serverAuthorizationService.CanEditServerAsync(User, serverId, cancellationToken))
+        {
+            return Forbid();
+        }
+
+        if (imageUpdateService is null)
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            var updated = await imageUpdateService.UpdateContainerImageAsync(serverId, User, cancellationToken);
+            return Ok(updated);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to update container image for GameServer {ServerId}", serverId);
+            return StatusCode(500, new ProblemDetails
+            {
+                Title = "Failed to update container image",
+                Detail = ex.Message,
+                Status = 500
+            });
+        }
+    }
+
+    /// <summary>
+    /// Gets the list of Swarm task/container instances for a V2 GameServer.
+    /// </summary>
+    [HttpGet("{serverId}/instances")]
+    [ProducesResponseType(200, Type = typeof(IEnumerable<GameServerInstanceInfoDto>))]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    public async Task<ActionResult<IReadOnlyList<GameServerInstanceInfoDto>>> GetInstances(string serverId, CancellationToken cancellationToken = default)
+    {
+        if (serverAuthorizationService is not null && !await serverAuthorizationService.CanViewServerAsync(User, serverId, cancellationToken))
+        {
+            return Forbid();
+        }
+
+        var server = await queryService.GetByServerIdAsync(serverId, User, cancellationToken);
+        if (server is null)
+        {
+            return NotFound();
+        }
+
+        var result = new List<GameServerInstanceInfoDto>();
+
+        if (serviceOperations is not null && !string.IsNullOrWhiteSpace(server.ServiceName))
+        {
+            try
+            {
+                var services = await serviceOperations.ListServicesAsync(serviceName: server.ServiceName, cancellationToken: cancellationToken);
+                var service = services.FirstOrDefault();
+                if (service != null)
+                {
+                    var tasks = await serviceOperations.ListTasksAsync(
+                        new global::Docker.DotNet.Models.TasksListParameters
+                        {
+                            Filters = new Dictionary<string, IDictionary<string, bool>>
+                            {
+                                ["service"] = new Dictionary<string, bool> { [service.ID] = true }
+                            }
+                        }, cancellationToken);
+
+                    var hasActive = false;
+                    foreach (var task in tasks.OrderByDescending(t => t.UpdatedAt ?? t.CreatedAt))
+                    {
+                        var containerId = task.Status?.ContainerStatus?.ContainerID;
+                        var instanceId = !string.IsNullOrWhiteSpace(containerId) ? containerId : task.ID;
+                        var state = task.Status?.State.ToString().ToLowerInvariant() ?? "unknown";
+                        var isCurrent = !hasActive && (state is "running" or "starting" or "ready" or "preparing");
+                        if (isCurrent)
+                        {
+                            hasActive = true;
+                        }
+
+                        result.Add(new GameServerInstanceInfoDto
+                        {
+                            InstanceId = instanceId,
+                            TaskId = task.ID,
+                            ContainerId = containerId,
+                            NodeId = task.NodeID,
+                            State = state,
+                            DesiredState = task.DesiredState.ToString().ToLowerInvariant(),
+                            CreatedAt = task.CreatedAt,
+                            UpdatedAt = task.UpdatedAt,
+                            IsCurrent = isCurrent,
+                            Slot = (int?)task.Slot,
+                            Error = task.Status?.Err
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to retrieve swarm tasks for server {ServerId}", serverId);
+            }
+        }
+
+        // Fallback if no tasks retrieved
+        if (result.Count == 0 && resourceMonitor is not null)
+        {
+            try
+            {
+                var usage = await resourceMonitor.GetSnapshotAsync(serverId, cancellationToken);
+                if (usage?.ContainerIds.Count > 0)
+                {
+                    for (var i = 0; i < usage.ContainerIds.Count; i++)
+                    {
+                        var cid = usage.ContainerIds[i];
+                        result.Add(new GameServerInstanceInfoDto
+                        {
+                            InstanceId = cid,
+                            ContainerId = cid,
+                            State = "running",
+                            IsCurrent = i == 0,
+                            CreatedAt = usage.Timestamp,
+                            UpdatedAt = usage.Timestamp
+                        });
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Failed to retrieve resource snapshot for server {ServerId}", serverId);
+            }
+        }
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Gets logs for a specific instance or the active instance of a V2 GameServer.
+    /// </summary>
+    [HttpGet("{serverId}/logs")]
+    [ProducesResponseType(200, Type = typeof(string))]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    public async Task<IActionResult> GetLogs(string serverId, [FromQuery] string? instanceId = null, [FromQuery] int tail = 500, CancellationToken cancellationToken = default)
+    {
+        if (serverAuthorizationService is not null && !await serverAuthorizationService.CanViewServerAsync(User, serverId, cancellationToken))
+        {
+            return Forbid();
+        }
+
+        var server = await queryService.GetByServerIdAsync(serverId, User, cancellationToken);
+        if (server is null)
+        {
+            return NotFound();
+        }
+
+        if (nodeAgentDiscovery is null)
+        {
+            return Content(string.Empty, "text/plain");
+        }
+
+        try
+        {
+            List<string>? logs = null;
+
+            if (!string.IsNullOrWhiteSpace(instanceId))
+            {
+                // Try fetching directly as a container ID
+                logs = await nodeAgentDiscovery.GetContainerLogsAsync(instanceId, tail);
+
+                // If not found and serviceOperations is available, check if instanceId was a task ID
+                if (logs is null && serviceOperations is not null && !string.IsNullOrWhiteSpace(server.ServiceName))
+                {
+                    var services = await serviceOperations.ListServicesAsync(serviceName: server.ServiceName, cancellationToken: cancellationToken);
+                    var service = services.FirstOrDefault();
+                    if (service != null)
+                    {
+                        var tasks = await serviceOperations.ListTasksAsync(
+                            new global::Docker.DotNet.Models.TasksListParameters
+                            {
+                                Filters = new Dictionary<string, IDictionary<string, bool>>
+                                {
+                                    ["service"] = new Dictionary<string, bool> { [service.ID] = true }
+                                }
+                            }, cancellationToken);
+
+                        var matchingTask = tasks.FirstOrDefault(t => t.ID == instanceId);
+                        var containerId = matchingTask?.Status?.ContainerStatus?.ContainerID;
+                        if (!string.IsNullOrWhiteSpace(containerId))
+                        {
+                            logs = await nodeAgentDiscovery.GetContainerLogsAsync(containerId, tail);
+                        }
+                    }
+                }
+            }
+
+            // Fallback: If no instance specified or container logs failed, attempt service logs or latest container logs
+            if (logs is null && serviceOperations is not null && !string.IsNullOrWhiteSpace(server.ServiceName))
+            {
+                var services = await serviceOperations.ListServicesAsync(serviceName: server.ServiceName, cancellationToken: cancellationToken);
+                var service = services.FirstOrDefault();
+                if (service != null)
+                {
+                    logs = await nodeAgentDiscovery.GetServiceLogsAsync(service.ID, tail);
+                }
+            }
+
+            var text = logs != null && logs.Count > 0 ? string.Join("\n", logs) : string.Empty;
+            return Content(text, "text/plain; charset=utf-8");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to retrieve logs for server {ServerId}", serverId);
+            return Content($"Error loading logs: {ex.Message}", "text/plain; charset=utf-8");
+        }
     }
 }

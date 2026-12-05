@@ -117,6 +117,17 @@ else
                         <RadzenCheckBox @bind-Value="volume.ReadOnly" @bind-Value:after="NotifyDraftChangedAsync" />
                         <span class="small text-muted">Read-only</span>
                     </div>
+                    @if (IsGlusterFsMount(volume.MountType))
+                    {
+                        <div class="col-md-3">
+                            <RadzenFormField Text="Target Type" Variant="Variant.Outlined" class="w-100">
+                                <RadzenDropDown @bind-Value="volume.TargetType"
+                                                @bind-Value:after="NotifyDraftChangedAsync"
+                                                Data="@TargetTypeOptions"
+                                                class="w-100" />
+                            </RadzenFormField>
+                        </div>
+                    }
                     @if (IsNfsMount(volume.MountType))
                     {
                         <div class="col-md-4 d-flex align-items-center gap-2">
@@ -151,7 +162,12 @@ else
     [Parameter]
     public EventCallback OnDraftChanged { get; set; }
 
+    private static readonly string[] TargetTypeOptions = ["Auto", "Folder", "File"];
+
     private bool HasVariable(string? variable) => !string.IsNullOrWhiteSpace(variable);
+
+    private static bool IsGlusterFsMount(string? mountType) =>
+        string.Equals(mountType, "glusterfs", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsNfsMount(string? mountType) =>
         string.Equals(mountType, "nfs", StringComparison.OrdinalIgnoreCase);
