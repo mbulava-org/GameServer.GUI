@@ -29,6 +29,21 @@ public interface IWindowsAgentOperations
     /// Gets point-in-time process metrics for a game server on the specified Windows Agent.
     /// </summary>
     Task<WindowsProcessStats?> GetServerStatsAsync(string agentUrl, string serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Installs or updates a Steam dedicated server app on the specified Windows Agent via SteamCMD.
+    /// </summary>
+    Task<WindowsSteamCmdJobResult?> InstallOrUpdateSteamAppAsync(string agentUrl, WindowsSteamAppInstallRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes or overwrites a text file inside a server's managed directory on the specified Windows Agent.
+    /// </summary>
+    Task<bool> WriteServerFileAsync(string agentUrl, string serverId, string subPath, string content, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks batch port availability on the specified Windows Agent.
+    /// </summary>
+    Task<IReadOnlyList<WindowsPortUsage>> CheckPortsBatchAsync(string agentUrl, IEnumerable<(int Port, string Protocol)> ports, CancellationToken cancellationToken = default);
 }
 
 public sealed record WindowsStartServerRequest
@@ -76,4 +91,37 @@ public sealed record WindowsProcessStats
     public long MemoryPrivateBytes { get; init; }
     public int ThreadCount { get; init; }
     public DateTime Timestamp { get; init; } = DateTime.UtcNow;
+}
+
+public sealed record WindowsSteamAppInstallRequest
+{
+    public uint AppId { get; init; }
+    public string? ServerId { get; init; }
+    public string InstallDirectory { get; init; } = string.Empty;
+    public bool Validate { get; init; } = true;
+    public string? Branch { get; init; }
+    public string? BetaPassword { get; init; }
+    public bool AnonymousLogin { get; init; } = true;
+    public string? Username { get; init; }
+    public string? Password { get; init; }
+    public string? SteamGuardCode { get; init; }
+}
+
+public sealed record WindowsSteamCmdJobResult
+{
+    public string JobId { get; init; } = string.Empty;
+    public uint AppId { get; init; }
+    public bool Success { get; init; }
+    public int ExitCode { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public List<string> OutputLines { get; init; } = [];
+    public TimeSpan Duration { get; init; }
+}
+
+public sealed record WindowsPortUsage
+{
+    public int Port { get; init; }
+    public string Protocol { get; init; } = "tcp";
+    public bool IsInUse { get; init; }
+    public string? LocalAddress { get; init; }
 }

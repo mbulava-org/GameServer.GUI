@@ -52,16 +52,25 @@ public sealed class GameServerDeploymentService(
             if (winAgent != null && windowsAgentOperations != null)
             {
                 var effectiveSettings = BuildSettingValues(server, gameType, revision);
-                var startReq = new WindowsStartServerRequest
+                var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+
+                if (launchPlan.SteamInstallRequest is not null)
                 {
-                    ServerId = server.ServerId,
-                    Name = server.Name,
-                    GameTypeKey = gameType.Key,
-                    ExecutablePath = string.IsNullOrWhiteSpace(revision.ImageReference) ? "server.exe" : revision.ImageReference,
-                    EnvironmentVariables = effectiveSettings.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value!),
-                    AutoRestart = true
-                };
-                await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, startReq, cancellationToken).ConfigureAwait(false);
+                    logger.LogInformation("Installing/updating SteamCMD App {AppId} for Windows server {ServerId} on {AgentUrl}",
+                        launchPlan.SteamInstallRequest.AppId, serverId, winAgent.InternalUrl);
+                    var installResult = await windowsAgentOperations
+                        .InstallOrUpdateSteamAppAsync(winAgent.InternalUrl, launchPlan.SteamInstallRequest, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (installResult is null || !installResult.Success)
+                    {
+                        throw new InvalidOperationException(
+                            $"SteamCMD installation failed for server '{serverId}' (AppId {launchPlan.SteamInstallRequest.AppId}): {installResult?.Message ?? "Windows Agent did not return a valid result."}");
+                    }
+                }
+
+                await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -137,16 +146,29 @@ public sealed class GameServerDeploymentService(
             if (winAgent != null && windowsAgentOperations != null)
             {
                 var effectiveSettings = BuildSettingValues(server, gameType, revision);
-                var startReq = new WindowsStartServerRequest
+                var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+
+                await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                var started = await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
+
+                // If start failed because binaries haven't been installed yet and SteamCMD is configured, install and retry once.
+                if (started is null && launchPlan.SteamInstallRequest is not null)
                 {
-                    ServerId = server.ServerId,
-                    Name = server.Name,
-                    GameTypeKey = gameType.Key,
-                    ExecutablePath = string.IsNullOrWhiteSpace(revision.ImageReference) ? "server.exe" : revision.ImageReference,
-                    EnvironmentVariables = effectiveSettings.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value!),
-                    AutoRestart = true
-                };
-                await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, startReq, cancellationToken).ConfigureAwait(false);
+                    logger.LogInformation("Initial start returned no process for Windows server {ServerId}; running SteamCMD App {AppId} install and retrying start",
+                        serverId, launchPlan.SteamInstallRequest.AppId);
+                    var installResult = await windowsAgentOperations
+                        .InstallOrUpdateSteamAppAsync(winAgent.InternalUrl, launchPlan.SteamInstallRequest, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (installResult is null || !installResult.Success)
+                    {
+                        throw new InvalidOperationException(
+                            $"SteamCMD installation failed for server '{serverId}' (AppId {launchPlan.SteamInstallRequest.AppId}): {installResult?.Message ?? "Windows Agent did not return a valid result."}");
+                    }
+
+                    await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                    await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             server = server with { Status = "Starting" };
@@ -252,7 +274,25 @@ public sealed class GameServerDeploymentService(
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
+                if (gameType is not null && revision is not null)
+                {
+                    var effectiveSettings = BuildSettingValues(server, gameType, revision);
+                    var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+                    if (launchPlan.GeneratedConfigFiles.Count > 0)
+                    {
+                        await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
+                        await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                        await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             server = server with { Status = "Starting" };
@@ -313,7 +353,30 @@ public sealed class GameServerDeploymentService(
         cancellationToken.ThrowIfCancellationRequested();
 
         var server = await gameServerRepository.GetByServerIdAsync(serverId).ConfigureAwait(false);
-        if (server is null || string.IsNullOrWhiteSpace(server.ServiceName))
+        if (server is null)
+        {
+            logger.LogDebug("No service to remove for V2 GameServer {ServerId}", serverId);
+            return;
+        }
+
+        var (gameType, _) = await ResolveGameTypeAndRevisionAsync(server.GameTypeRevisionId, cancellationToken).ConfigureAwait(false);
+        if (IsWindowsGameType(gameType))
+        {
+            var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+            if (winAgent != null && windowsAgentOperations != null)
+            {
+                await windowsAgentOperations.StopServerAsync(
+                    winAgent.InternalUrl,
+                    serverId,
+                    new WindowsStopServerRequest { Force = true },
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            logger.LogInformation("Stopped Windows V2 GameServer {ServerId} during removal", serverId);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(server.ServiceName))
         {
             logger.LogDebug("No Swarm service to remove for V2 GameServer {ServerId}", serverId);
             return;
@@ -364,9 +427,40 @@ public sealed class GameServerDeploymentService(
 
         if (IsWindowsGameType(gameType))
         {
+            var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+            if (winAgent != null && windowsAgentOperations != null)
+            {
+                var effectiveSettings = BuildSettingValues(server, gameType, revision);
+                var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+
+                await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                if (launchPlan.SteamInstallRequest is not null)
+                {
+                    logger.LogInformation("Updating SteamCMD App {AppId} for Windows server {ServerId} on {AgentUrl}",
+                        launchPlan.SteamInstallRequest.AppId, serverId, winAgent.InternalUrl);
+                    var updateResult = await windowsAgentOperations
+                        .InstallOrUpdateSteamAppAsync(winAgent.InternalUrl, launchPlan.SteamInstallRequest, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (updateResult is null || !updateResult.Success)
+                    {
+                        throw new InvalidOperationException(
+                            $"SteamCMD update failed for server '{serverId}' (AppId {launchPlan.SteamInstallRequest.AppId}): {updateResult?.Message ?? "Windows Agent did not return a valid result."}");
+                    }
+                }
+
+                await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                logger.LogWarning("No Windows Agent available to update server {ServerId}", serverId);
+            }
+
             server = server with
             {
-                Status = "Preparing",
+                Status = "Starting",
                 LastDeployedAt = DateTime.UtcNow
             };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
@@ -677,6 +771,18 @@ public sealed class GameServerDeploymentService(
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in revision.SettingDefinitions)
+        {
+            if (string.IsNullOrWhiteSpace(definition.SettingKey) || definition.DefaultValue is null)
+            {
+                continue;
+            }
+
+            values[definition.SettingKey] = serverVariableKeys.Contains(definition.SettingKey)
+                ? ServerVariableExpander.Resolve(definition.DefaultValue, tokenValues)
+                : definition.DefaultValue;
+        }
+
         foreach (var setting in server.Settings)
         {
             if (string.IsNullOrWhiteSpace(setting.SettingKey))
@@ -744,5 +850,31 @@ public sealed class GameServerDeploymentService(
         var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
         return allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
             ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task WriteWindowsConfigFilesAsync(
+        string agentUrl,
+        string serverId,
+        IReadOnlyList<WindowsGeneratedFile> files,
+        CancellationToken cancellationToken)
+    {
+        if (windowsAgentOperations is null || files.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var file in files)
+        {
+            var written = await windowsAgentOperations
+                .WriteServerFileAsync(agentUrl, serverId, file.SubPath, file.Content, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!written)
+            {
+                throw new InvalidOperationException($"Failed to write configuration file '{file.SubPath}' for Windows server '{serverId}'.");
+            }
+
+            logger.LogInformation("Wrote Windows server configuration file '{SubPath}' for server {ServerId}", file.SubPath, serverId);
+        }
     }
 }

@@ -89,6 +89,46 @@ public sealed class GameServerFilesService(
             RecordListCacheTelemetry(isHit: false, serverId, volumeContainerPath);
         }
 
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                var nodes = await response.Content.ReadFromJsonAsync<List<WindowsAgentFileNodeDto>>(cancellationToken: cancellationToken).ConfigureAwait(false) ?? [];
+                var normalizedVolume = (volumeContainerPath ?? "/").Replace('\\', '/').Trim('/');
+                var mapped = nodes.Select(n =>
+                {
+                    var rel = (n.RelativePath ?? n.Name ?? string.Empty).Replace('\\', '/').TrimStart('/');
+                    if (!string.IsNullOrEmpty(normalizedVolume) && rel.StartsWith(normalizedVolume + "/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rel = rel[(normalizedVolume.Length + 1)..];
+                    }
+                    else if (!string.IsNullOrEmpty(normalizedVolume) && rel.Equals(normalizedVolume, StringComparison.OrdinalIgnoreCase))
+                    {
+                        rel = string.Empty;
+                    }
+
+                    return new FileItemDto
+                    {
+                        Name = n.Name ?? Path.GetFileName(rel),
+                        Path = rel,
+                        IsDirectory = n.IsDirectory,
+                        Size = n.SizeBytes,
+                        LastModified = n.LastModified,
+                        Extension = n.IsDirectory ? null : Path.GetExtension(n.Name ?? rel),
+                        Permissions = n.IsDirectory ? "drwxr-xr-x" : "-rw-r--r--"
+                    };
+                }).ToList();
+
+                return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult(mapped, page, pageSize, search));
+            }
+        }
+
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
         {
@@ -379,6 +419,33 @@ public sealed class GameServerFilesService(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}/download?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                var contentType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+                var fileName = response.Content.Headers.ContentDisposition?.FileNameStar
+                    ?? response.Content.Headers.ContentDisposition?.FileName?.Trim('"')
+                    ?? Path.GetFileName(winSubPath);
+
+                return (stream, contentType, fileName);
+            }
+
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                throw new FileNotFoundException($"File not found on Windows Agent at: {winSubPath}");
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when downloading {winSubPath}");
+        }
+
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
         {
@@ -463,6 +530,27 @@ public sealed class GameServerFilesService(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}/content?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                throw new FileNotFoundException($"File not found on Windows Agent at: {winSubPath}");
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when reading {winSubPath}");
+        }
+
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
         {
@@ -531,6 +619,24 @@ public sealed class GameServerFilesService(
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}/content?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            var response = await client.PutAsJsonAsync(url, new { Content = content }, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                logger.LogInformation("Saved text file via Windows Agent for server {ServerId} at {Path}", serverId, winSubPath);
+                InvalidateListCache(serverId, volumeContainerPath);
+                return;
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when saving {winSubPath}");
+        }
 
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
@@ -620,6 +726,28 @@ public sealed class GameServerFilesService(
         cancellationToken.ThrowIfCancellationRequested();
 
         var safeFileName = Path.GetFileName(fileName);
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}/upload?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            using var form = new MultipartFormDataContent();
+            using var streamContent = new StreamContent(content);
+            form.Add(streamContent, "file", safeFileName);
+
+            var response = await client.PostAsync(url, form, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                logger.LogInformation("Uploaded file {FileName} via Windows Agent for server {ServerId} at {Dir}", safeFileName, serverId, winSubPath);
+                InvalidateListCache(serverId, volumeContainerPath);
+                return;
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when uploading {safeFileName} to {winSubPath}");
+        }
+
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
         {
@@ -716,6 +844,24 @@ public sealed class GameServerFilesService(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}/directory?subPath={Uri.EscapeDataString(winSubPath)}";
+
+            var response = await client.PostAsync(url, null, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                logger.LogInformation("Created directory {Path} via Windows Agent for server {ServerId}", winSubPath, serverId);
+                InvalidateListCache(serverId, volumeContainerPath);
+                return;
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when creating directory {winSubPath}");
+        }
+
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
         {
@@ -794,6 +940,29 @@ public sealed class GameServerFilesService(
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        var windowsAgent = await TryResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
+        if (windowsAgent is not null)
+        {
+            var winSubPath = CombineWindowsSubPath(volumeContainerPath, subPath);
+            var client = httpClientFactory.CreateClient();
+            var url = $"{windowsAgent.InternalUrl.TrimEnd('/')}/api/files/servers/{Uri.EscapeDataString(serverId)}?subPath={Uri.EscapeDataString(winSubPath)}&recursive={recursive.ToString().ToLowerInvariant()}";
+
+            var response = await client.DeleteAsync(url, cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                logger.LogInformation("Deleted item {Path} (recursive={Recursive}) via Windows Agent for server {ServerId}", winSubPath, recursive, serverId);
+                InvalidateListCache(serverId, volumeContainerPath);
+                return;
+            }
+
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                throw new FileNotFoundException($"File or directory not found on Windows Agent at: {winSubPath}");
+            }
+
+            throw new HttpRequestException($"Windows Agent returned status code {response.StatusCode} when deleting {winSubPath}");
+        }
 
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
@@ -1222,5 +1391,47 @@ public sealed class GameServerFilesService(
         }
 
         return $"{normalizedVolume}/{normalizedSub}";
+    }
+
+    public static string CombineWindowsSubPath(string volumeContainerPath, string? subPath)
+    {
+        return CombineContainerPath(volumeContainerPath, subPath).TrimStart('/');
+    }
+
+    private async Task<NodeAgentEndpoint?> TryResolveWindowsAgentAsync(string serverId, CancellationToken cancellationToken)
+    {
+        var directAgent = await nodeAgentDiscovery.GetAgentForServerAsync(serverId).ConfigureAwait(false);
+        if (directAgent is not null && string.Equals(directAgent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            return directAgent;
+        }
+
+        // Also support browsing/editing files while a Windows server is stopped.
+        if (gameTypeRepository is not null)
+        {
+            var server = await gameServerRepository.GetByServerIdAsync(serverId).ConfigureAwait(false);
+            if (server is not null)
+            {
+                var gameTypes = await gameTypeRepository.GetAllAsync(includeInactive: true).ConfigureAwait(false);
+                var match = gameTypes?.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == server.GameTypeRevisionId));
+                if (match is not null && string.Equals(match.Type, "windows", StringComparison.OrdinalIgnoreCase))
+                {
+                    var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
+                    return allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
+                        ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private sealed class WindowsAgentFileNodeDto
+    {
+        public string? Name { get; set; }
+        public string? RelativePath { get; set; }
+        public bool IsDirectory { get; set; }
+        public long SizeBytes { get; set; }
+        public DateTime LastModified { get; set; }
     }
 }

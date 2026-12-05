@@ -70,6 +70,29 @@
             }
           },
           {
+            "settingKey": "STEAMCMD_VALIDATE",
+            "defaultValue": "true",
+            "description": "Validate installed server files with SteamCMD during deploy and update operations.",
+            "displayOrder": 2,
+            "metadata": {
+              "dataType": "boolean",
+              "category": "Deployment",
+              "isRequired": false
+            }
+          },
+          {
+            "settingKey": "STEAM_RUNTIME_APP_ID",
+            "defaultValue": "1898300",
+            "description": "Base Steam App ID exported as SteamAppId when launching AskaServer.exe (1898300).",
+            "displayOrder": 3,
+            "metadata": {
+              "dataType": "number",
+              "category": "Deployment",
+              "isRequired": true,
+              "cannotBeEmpty": true
+            }
+          },
+          {
             "settingKey": "ASKA_AUTHENTICATION_TOKEN",
             "defaultValue": "",
             "description": "Steam Game Server Login Token (GSLT) for App ID 1898300 (generated at https://steamcommunity.com/dev/managegameservers). Written to server properties.txt as 'authentication token'. Required for server to register and appear in Steam matchmaking.",
@@ -186,7 +209,7 @@
               "dataType": "enum",
               "category": "World",
               "isRequired": true,
-              "allowedValuesJson": "[{\"value\":\"disabled\",\"label\":\"Disabled\"},{\"value\":\"every 5 minutes\",\"label\":\"Every 5 Minutes\"},{\"value\":\"every 10 minutes\",\"label\":\"Every 10 Minutes\"},{\"value\":\"every 15 minutes\",\"label\":\"Every 15 Minutes\"},{\"value\":\"every morning\",\"label\":\"Every Morning\"}]"
+              "allowedValuesJson": "[{\"value\":\"disabled\",\"label\":\"Disabled\"},{\"value\":\"every 5 minutes\",\"label\":\"Every 5 Minutes\"},{\"value\":\"every 10 minutes\",\"label\":\"Every 10 Minutes\"},{\"value\":\"every 15 minutes\",\"label\":\"Every 15 Minutes\"},{\"value\":\"every 20 minutes\",\"label\":\"Every 20 Minutes\"},{\"value\":\"every morning\",\"label\":\"Every Morning\"}]"
             }
           },
           {

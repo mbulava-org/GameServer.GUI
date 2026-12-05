@@ -1,6 +1,8 @@
+using GameServer.Windows.Agent.Configurations;
 using GameServer.Windows.Agent.Interfaces;
 using GameServer.Windows.Agent.Models;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace GameServer.Windows.Agent.Controllers;
 
@@ -10,13 +12,16 @@ public class SteamCmdController : ControllerBase
 {
     private readonly ISteamCmdService _steamCmdService;
     private readonly ILogger<SteamCmdController> _logger;
+    private readonly StorageOptions _storageOptions;
 
     public SteamCmdController(
         ISteamCmdService steamCmdService,
-        ILogger<SteamCmdController> logger)
+        ILogger<SteamCmdController> logger,
+        IOptions<WindowsAgentOptions>? options = null)
     {
         _steamCmdService = steamCmdService;
         _logger = logger;
+        _storageOptions = options?.Value.Storage ?? new StorageOptions();
     }
 
     /// <summary>
@@ -56,6 +61,16 @@ public class SteamCmdController : ControllerBase
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(request.InstallDirectory) && !string.IsNullOrWhiteSpace(request.ServerId))
+            {
+                if (!TryResolveServerInstallDirectory(request.ServerId, out var resolvedDir, out var pathError))
+                {
+                    return BadRequest(new { error = pathError });
+                }
+
+                request.InstallDirectory = resolvedDir;
+            }
+
             _logger.LogInformation("Received SteamCMD install request for App {AppId}", request.AppId);
             var result = await _steamCmdService.InstallOrUpdateAppAsync(request, null, cancellationToken).ConfigureAwait(false);
             return Ok(result);
@@ -103,9 +118,49 @@ public class SteamCmdController : ControllerBase
     [HttpGet("apps/{appId}/status")]
     public ActionResult<SteamAppStatusResponse> GetAppStatus(
         uint appId,
-        [FromQuery] string installDirectory)
+        [FromQuery] string? installDirectory = null,
+        [FromQuery] string? serverId = null)
     {
-        var status = _steamCmdService.GetAppStatus(appId, installDirectory);
+        var resolvedDir = installDirectory;
+        if (string.IsNullOrWhiteSpace(resolvedDir) && !string.IsNullOrWhiteSpace(serverId))
+        {
+            if (!TryResolveServerInstallDirectory(serverId, out var dir, out var pathError))
+            {
+                return BadRequest(new { error = pathError });
+            }
+
+            resolvedDir = dir;
+        }
+
+        var status = _steamCmdService.GetAppStatus(appId, resolvedDir ?? string.Empty);
         return Ok(status);
+    }
+
+    private bool TryResolveServerInstallDirectory(string serverId, out string fullPath, out string? error)
+    {
+        fullPath = string.Empty;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(serverId) ||
+            serverId.Contains("..", StringComparison.Ordinal) ||
+            serverId.Contains('/') ||
+            serverId.Contains('\\') ||
+            serverId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            error = "Invalid serverId.";
+            return false;
+        }
+
+        var baseDir = Path.GetFullPath(_storageOptions.BaseInstancesDirectory);
+        var candidate = Path.GetFullPath(Path.Combine(baseDir, serverId));
+        var normalizedBase = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!candidate.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "Resolved install directory escapes base instances directory.";
+            return false;
+        }
+
+        fullPath = candidate;
+        return true;
     }
 }

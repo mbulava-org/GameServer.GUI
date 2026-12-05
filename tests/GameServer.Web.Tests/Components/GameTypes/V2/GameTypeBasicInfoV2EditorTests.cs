@@ -88,4 +88,18 @@ public sealed class GameTypeBasicInfoV2EditorTests : BunitContext
             Assert.Contains("Thumbnail URL cannot exceed 500 characters.", cut.Markup);
         });
     }
+
+    [Fact]
+    public void GameTypeBasicInfoV2Editor_DefaultTypeOptions_IncludesDockerAndWindows()
+    {
+        var cut = Render<GameTypeBasicInfoV2Editor>(parameters => parameters
+            .Add(p => p.IsNew, true)
+            .Add(p => p.KeyValue, "aska-dedicated")
+            .Add(p => p.DisplayName, "ASKA Dedicated Server")
+            .Add(p => p.Type, "windows"));
+
+        Assert.Contains("docker", cut.Instance.TypeOptions);
+        Assert.Contains("windows", cut.Instance.TypeOptions);
+        Assert.Equal("windows", cut.Instance.Type);
+    }
 }

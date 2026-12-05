@@ -94,11 +94,82 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<WindowsProcessStats>(cancellationToken).ConfigureAwait(false);
     }
 
-    private HttpClient CreateClient(string agentUrl)
+    public async Task<WindowsSteamCmdJobResult?> InstallOrUpdateSteamAppAsync(
+        string agentUrl,
+        WindowsSteamAppInstallRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var client = CreateClient(agentUrl, TimeSpan.FromMinutes(30));
+        var response = await client.PostAsJsonAsync("api/steamcmd/install", request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            logger.LogWarning("Failed to install/update Steam app {AppId} for server {ServerId} on Windows agent {Url}. Status={StatusCode}, Error={Error}",
+                request.AppId, request.ServerId, agentUrl, response.StatusCode, error);
+            return null;
+        }
+
+        return await response.Content.ReadFromJsonAsync<WindowsSteamCmdJobResult>(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<bool> WriteServerFileAsync(
+        string agentUrl,
+        string serverId,
+        string subPath,
+        string content,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(subPath);
+
+        using var client = CreateClient(agentUrl);
+        var url = $"api/files/servers/{Uri.EscapeDataString(serverId)}/content?subPath={Uri.EscapeDataString(subPath)}";
+        var response = await client.PutAsJsonAsync(url, new { Content = content }, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            logger.LogWarning("Failed to write file '{SubPath}' for server {ServerId} on Windows agent {Url}. Status={StatusCode}, Error={Error}",
+                subPath, serverId, agentUrl, response.StatusCode, error);
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task<IReadOnlyList<WindowsPortUsage>> CheckPortsBatchAsync(
+        string agentUrl,
+        IEnumerable<(int Port, string Protocol)> ports,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentNullException.ThrowIfNull(ports);
+
+        var payload = ports.Select(p => new { port = p.Port, protocol = p.Protocol }).ToList();
+        if (payload.Count == 0)
+        {
+            return [];
+        }
+
+        using var client = CreateClient(agentUrl);
+        var response = await client.PostAsJsonAsync("api/ports/check-batch", payload, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogWarning("Failed to check batch ports on Windows agent {Url}. Status={StatusCode}", agentUrl, response.StatusCode);
+            return [];
+        }
+
+        return await response.Content.ReadFromJsonAsync<List<WindowsPortUsage>>(cancellationToken).ConfigureAwait(false) ?? [];
+    }
+
+    private HttpClient CreateClient(string agentUrl, TimeSpan? timeout = null)
     {
         var client = httpClientFactory.CreateClient();
         client.BaseAddress = new Uri(agentUrl.TrimEnd('/') + "/");
-        client.Timeout = TimeSpan.FromSeconds(30);
+        client.Timeout = timeout ?? TimeSpan.FromSeconds(30);
         return client;
     }
 }

@@ -3,6 +3,7 @@ namespace GameServer.Windows.Agent.Models;
 public class SteamAppInstallRequest
 {
     public uint AppId { get; set; }
+    public string? ServerId { get; set; }
     public string InstallDirectory { get; set; } = string.Empty;
     public bool Validate { get; set; } = true;
     public string? Branch { get; set; }

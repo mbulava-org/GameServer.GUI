@@ -1,0 +1,304 @@
+using GameServer.API.Configurations;
+using GameServer.API.Dtos.V2;
+using GameServer.API.Interfaces;
+using GameServer.API.Models;
+using GameServer.API.Models.V2;
+using GameServer.API.Repositories.V2;
+using GameServer.API.Services.V2;
+using GameServer.API.Services.V2.MountTypeHandlers;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using GameServerModel = GameServer.API.Models.V2.GameServer;
+using GameServerPortModel = GameServer.API.Models.V2.GameServerPort;
+using GameServerSettingModel = GameServer.API.Models.V2.GameServerSetting;
+
+namespace GameServer.API.Tests.Services.V2;
+
+public class WindowsServerLaunchPlannerTests
+{
+    [Fact]
+    public void Build_ForAskaDedicated_GeneratesSteamCmdConfigAndLaunchRequest()
+    {
+        var (server, gameType, revision, effectiveSettings) = CreateAskaFixture();
+
+        var plan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+
+        Assert.NotNull(plan.SteamInstallRequest);
+        Assert.Equal(3246670u, plan.SteamInstallRequest!.AppId);
+        Assert.Equal("aska-01", plan.SteamInstallRequest.ServerId);
+        Assert.True(plan.SteamInstallRequest.AnonymousLogin);
+        Assert.True(plan.SteamInstallRequest.Validate);
+
+        var propsFile = Assert.Single(plan.GeneratedConfigFiles);
+        Assert.Equal("server properties.txt", propsFile.SubPath);
+        Assert.Contains("display name = Viking Clan Server", propsFile.Content);
+        Assert.Contains("server name = aska-01", propsFile.Content);
+        Assert.Contains("password = secret-pw", propsFile.Content);
+        Assert.Contains("authentication token = GSLT-TEST-TOKEN", propsFile.Content);
+        Assert.Contains("steam game port = 7777", propsFile.Content);
+        Assert.Contains("steam query port = 27015", propsFile.Content);
+        Assert.Contains("autosave style = every 10 minutes", propsFile.Content);
+        Assert.Contains("keep server world alive = true", propsFile.Content);
+
+        Assert.Equal("AskaServer.exe", plan.StartRequest.ExecutablePath);
+        Assert.Equal("-propertiesPath \"server properties.txt\"", plan.StartRequest.Arguments);
+        Assert.Equal(3246670u, plan.StartRequest.SteamAppId);
+        Assert.NotNull(plan.StartRequest.EnvironmentVariables);
+        Assert.Equal("1898300", plan.StartRequest.EnvironmentVariables!["SteamAppId"]);
+    }
+
+    [Fact]
+    public void Build_ForGenericWindowsGameType_DoesNotGenerateAskaProperties()
+    {
+        var gameType = new GameType { Id = 10, Key = "custom-win-game", DisplayName = "Custom Win", Type = "windows" };
+        var revision = new GameTypeRevision { Id = 100, ImageReference = "DedicatedServer.exe" };
+        var server = new GameServerModel { ServerId = "win-01", Name = "Custom Server", GameTypeRevisionId = 100 };
+        var settings = new Dictionary<string, string?>
+        {
+            ["STEAMCMD_APP_ID"] = "443030",
+            ["WINDOWS_LAUNCH_ARGUMENTS"] = "-log -Port=7777"
+        };
+
+        var plan = WindowsServerLaunchPlanner.Build(server, gameType, revision, settings);
+
+        Assert.Empty(plan.GeneratedConfigFiles);
+        Assert.NotNull(plan.SteamInstallRequest);
+        Assert.Equal(443030u, plan.SteamInstallRequest!.AppId);
+        Assert.Equal("DedicatedServer.exe", plan.StartRequest.ExecutablePath);
+        Assert.Equal("-log -Port=7777", plan.StartRequest.Arguments);
+    }
+
+    [Fact]
+    public async Task DeployAsync_ForAskaWindowsServer_InstallsWritesPropertiesAndStarts()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Revisions = [revision] };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>())).ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        var winAgent = new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true };
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync((NodeAgentEndpoint?)null);
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([winAgent]);
+
+        var callOrder = new List<string>();
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.InstallOrUpdateSteamAppAsync("http://win-host:5180", It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("steamcmd"))
+            .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winOps.Setup(o => o.WriteServerFileAsync("http://win-host:5180", "aska-01", "server properties.txt", It.Is<string>(c => c.Contains("authentication token = GSLT-TEST-TOKEN")), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("config"))
+            .ReturnsAsync(true);
+        winOps.Setup(o => o.StartServerAsync("http://win-host:5180", It.Is<WindowsStartServerRequest>(r =>
+                r.ExecutablePath == "AskaServer.exe" &&
+                r.Arguments == "-propertiesPath \"server properties.txt\"" &&
+                r.EnvironmentVariables != null &&
+                r.EnvironmentVariables["SteamAppId"] == "1898300"), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("start"))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "aska-01", Status = "Running", ProcessId = 999 });
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var deploymentService = CreateDeploymentService(serverRepo.Object, gameTypeRepo.Object, serviceOps.Object, winOps.Object, discovery.Object);
+
+        await deploymentService.DeployAsync("aska-01");
+
+        Assert.Equal(["steamcmd", "config", "start"], callOrder);
+        serviceOps.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task RemoveAsync_ForAskaWindowsServer_StopsWindowsProcessWithoutCallingDocker()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Revisions = [revision] };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        var winAgent = new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true };
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync(winAgent);
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.StopServerAsync("http://win-host:5180", "aska-01", It.Is<WindowsStopServerRequest>(r => r.Force), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "aska-01", Status = "Stopped" });
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var deploymentService = CreateDeploymentService(serverRepo.Object, gameTypeRepo.Object, serviceOps.Object, winOps.Object, discovery.Object);
+
+        await deploymentService.RemoveAsync("aska-01");
+
+        winOps.Verify(o => o.StopServerAsync("http://win-host:5180", "aska-01", It.Is<WindowsStopServerRequest>(r => r.Force), It.IsAny<CancellationToken>()), Times.Once);
+        serviceOps.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ValidateAsync_ForWindowsGameType_DoesNotCallDockerSwarmAndChecksWindowsPorts()
+    {
+        var (_, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Revisions = [revision] };
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var volumeResolver = new Mock<IVolumeSetupResolver>();
+        volumeResolver.Setup(v => v.ResolveForCreateAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<GameTypeVolume>>(),
+                It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>?>(),
+                It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var mountRepo = new Mock<IMountTypeConfigRepository>();
+        mountRepo.Setup(m => m.GetAllAsync()).ReturnsAsync([]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([
+            new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true }
+        ]);
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.GetServerInfoAsync("http://win-host:5180", "aska-01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((WindowsProcessInfo?)null);
+        winOps.Setup(o => o.CheckPortsBatchAsync("http://win-host:5180", It.IsAny<IEnumerable<(int, string)>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new WindowsPortUsage { Port = 7777, Protocol = "udp", IsInUse = false },
+                new WindowsPortUsage { Port = 27015, Protocol = "udp", IsInUse = true }
+            ]);
+
+        var validator = new GameServerValidationService(
+            gameTypeRepo.Object,
+            serviceOps.Object,
+            new PortAllocation { StartPort = 1024, EndPort = 65535 },
+            volumeResolver.Object,
+            mountRepo.Object,
+            discovery.Object,
+            winOps.Object);
+
+        var result = await validator.ValidateAsync(new SaveGameServerRequestDto
+        {
+            ServerId = "aska-01",
+            Name = "Viking Clan Server",
+            GameTypeRevisionId = revision.Id,
+            ServiceName = "aska-01",
+            Settings =
+            [
+                new GameServerSettingDto { SettingKey = "ASKA_AUTHENTICATION_TOKEN", Value = "GSLT-TEST-TOKEN" }
+            ]
+        });
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Issues, i => i.Code == "PortUnavailable" && i.Message.Contains("27015/udp"));
+        serviceOps.VerifyNoOtherCalls();
+    }
+
+    private static GameServerDeploymentService CreateDeploymentService(
+        IGameServerRepository serverRepo,
+        IGameTypeRepository gameTypeRepo,
+        IServiceOperations serviceOps,
+        IWindowsAgentOperations winOps,
+        INodeAgentDiscovery discovery)
+    {
+        var volumeResolver = new Mock<IVolumeSetupResolver>();
+        var mountFactory = new Mock<IMountTypeHandlerFactory>();
+        var mountRepo = new Mock<IMountTypeConfigRepository>();
+        var validation = new GameServerValidationService(gameTypeRepo, serviceOps, new PortAllocation(), volumeResolver.Object, mountRepo.Object, discovery, winOps);
+        var specBuilder = new GameServerSpecBuilder(new NetworkOptions());
+
+        return new GameServerDeploymentService(
+            serverRepo,
+            gameTypeRepo,
+            volumeResolver.Object,
+            mountFactory.Object,
+            serviceOps,
+            validation,
+            specBuilder,
+            NullLogger<GameServerDeploymentService>.Instance,
+            resourceCollector: null,
+            windowsAgentOperations: winOps,
+            nodeAgentDiscovery: discovery);
+    }
+
+    private static (GameServerModel Server, GameType GameType, GameTypeRevision Revision, Dictionary<string, string?> Settings) CreateAskaFixture()
+    {
+        var revision = new GameTypeRevision
+        {
+            Id = 42,
+            VersionTag = "latest",
+            ImageReference = "AskaServer.exe",
+            Ports =
+            [
+                new GameTypePort { ContainerPort = 7777, Protocol = "udp", AdvertisedPort = true },
+                new GameTypePort { ContainerPort = 27015, Protocol = "udp", AdvertisedPort = false }
+            ],
+            SettingDefinitions =
+            [
+                new GameTypeSettingDefinition { SettingKey = "STEAMCMD_APP_ID", DefaultValue = "3246670" },
+                new GameTypeSettingDefinition { SettingKey = "STEAMCMD_ANONYMOUS_LOGIN", DefaultValue = "true" },
+                new GameTypeSettingDefinition { SettingKey = "STEAMCMD_VALIDATE", DefaultValue = "true" },
+                new GameTypeSettingDefinition { SettingKey = "STEAM_RUNTIME_APP_ID", DefaultValue = "1898300" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_DISPLAY_NAME", DefaultValue = "My ASKA Server" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_SERVER_NAME", DefaultValue = "aska-server" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_AUTOSAVE_STYLE", DefaultValue = "every 10 minutes" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_KEEP_SERVER_WORLD_ALIVE", DefaultValue = "true" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_STEAM_GAME_PORT", DefaultValue = "7777" },
+                new GameTypeSettingDefinition { SettingKey = "ASKA_STEAM_QUERY_PORT", DefaultValue = "27015" }
+            ]
+        };
+
+        var gameType = new GameType
+        {
+            Id = 7,
+            Key = "aska-dedicated",
+            DisplayName = "ASKA Dedicated Server",
+            Type = "windows",
+            Revisions = [revision]
+        };
+
+        var server = new GameServerModel
+        {
+            ServerId = "aska-01",
+            Name = "Viking Clan Server",
+            ServiceName = "aska-01",
+            GameTypeRevisionId = revision.Id,
+            Ports =
+            [
+                new GameServerPortModel { ContainerPort = 7777, Protocol = "udp", PublishedPort = 7777 },
+                new GameServerPortModel { ContainerPort = 27015, Protocol = "udp", PublishedPort = 27015 }
+            ],
+            Settings =
+            [
+                new GameServerSettingModel { SettingKey = "ASKA_DISPLAY_NAME", Value = "Viking Clan Server" },
+                new GameServerSettingModel { SettingKey = "ASKA_SERVER_NAME", Value = "aska-01" },
+                new GameServerSettingModel { SettingKey = "ASKA_PASSWORD", Value = "secret-pw" },
+                new GameServerSettingModel { SettingKey = "ASKA_AUTHENTICATION_TOKEN", Value = "GSLT-TEST-TOKEN" }
+            ]
+        };
+
+        var effectiveSettings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["STEAMCMD_APP_ID"] = "3246670",
+            ["STEAMCMD_ANONYMOUS_LOGIN"] = "true",
+            ["STEAMCMD_VALIDATE"] = "true",
+            ["STEAM_RUNTIME_APP_ID"] = "1898300",
+            ["ASKA_DISPLAY_NAME"] = "Viking Clan Server",
+            ["ASKA_SERVER_NAME"] = "aska-01",
+            ["ASKA_PASSWORD"] = "secret-pw",
+            ["ASKA_AUTHENTICATION_TOKEN"] = "GSLT-TEST-TOKEN",
+            ["ASKA_AUTOSAVE_STYLE"] = "every 10 minutes",
+            ["ASKA_KEEP_SERVER_WORLD_ALIVE"] = "true",
+            ["ASKA_STEAM_GAME_PORT"] = "7777",
+            ["ASKA_STEAM_QUERY_PORT"] = "27015"
+        };
+
+        return (server, gameType, revision, effectiveSettings);
+    }
+}

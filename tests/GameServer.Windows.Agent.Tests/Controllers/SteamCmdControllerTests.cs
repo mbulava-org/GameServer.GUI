@@ -164,4 +164,51 @@ public class SteamCmdControllerTests
         Assert.True(response.IsInstalled);
         Assert.Contains("ConanSandboxServer.exe", response.Executables);
     }
+
+    [Fact]
+    public async Task InstallOrUpdateApp_WithServerIdAndEmptyInstallDir_ResolvesBaseInstancesDirectory()
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(new GameServer.Windows.Agent.Configurations.WindowsAgentOptions
+        {
+            Storage = new GameServer.Windows.Agent.Configurations.StorageOptions
+            {
+                BaseInstancesDirectory = Path.Combine(Path.GetTempPath(), "gameserver-win-test-instances")
+            }
+        });
+        var controller = new SteamCmdController(_steamCmdMock.Object, _loggerMock.Object, options);
+
+        var request = new SteamAppInstallRequest
+        {
+            AppId = 3246670,
+            ServerId = "aska-01",
+            InstallDirectory = string.Empty
+        };
+
+        _steamCmdMock.Setup(s => s.InstallOrUpdateAppAsync(
+                It.Is<SteamAppInstallRequest>(r => r.InstallDirectory.EndsWith("aska-01", StringComparison.OrdinalIgnoreCase)),
+                null,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SteamCmdJobResult { Success = true, AppId = 3246670 });
+
+        var result = await controller.InstallOrUpdateApp(request, CancellationToken.None);
+
+        var okResult = Assert.IsType<OkObjectResult>(result.Result);
+        var job = Assert.IsType<SteamCmdJobResult>(okResult.Value);
+        Assert.True(job.Success);
+    }
+
+    [Fact]
+    public async Task InstallOrUpdateApp_WithPathTraversalServerId_ReturnsBadRequest()
+    {
+        var request = new SteamAppInstallRequest
+        {
+            AppId = 3246670,
+            ServerId = "..\\escape",
+            InstallDirectory = string.Empty
+        };
+
+        var result = await _controller.InstallOrUpdateApp(request, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+    }
 }

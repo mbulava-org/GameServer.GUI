@@ -26,19 +26,25 @@ public sealed class GameServerValidationService
     private readonly IVolumeSetupResolver volumeSetupResolver;
     private readonly IMountTypeConfigRepository mountTypeConfigRepository;
     private readonly GameServer.API.Configurations.PortAllocation portAllocation;
+    private readonly INodeAgentDiscovery? nodeAgentDiscovery;
+    private readonly IWindowsAgentOperations? windowsAgentOperations;
 
     public GameServerValidationService(
         IGameTypeRepository gameTypeRepository,
         IServiceOperations serviceOperations,
         PortAllocation portAllocation,
         IVolumeSetupResolver volumeSetupResolver,
-        IMountTypeConfigRepository mountTypeConfigRepository)
+        IMountTypeConfigRepository mountTypeConfigRepository,
+        INodeAgentDiscovery? nodeAgentDiscovery = null,
+        IWindowsAgentOperations? windowsAgentOperations = null)
     {
         this.gameTypeRepository = gameTypeRepository;
         this.serviceOperations = serviceOperations;
         this.volumeSetupResolver = volumeSetupResolver;
         this.mountTypeConfigRepository = mountTypeConfigRepository;
         this.portAllocation = portAllocation;
+        this.nodeAgentDiscovery = nodeAgentDiscovery;
+        this.windowsAgentOperations = windowsAgentOperations;
     }
 
     /// <summary>
@@ -88,7 +94,8 @@ public sealed class GameServerValidationService
         var resolvedVolumes = await ResolveVolumesAsync(revision, request.ServerId, request.VolumeBindingLayout, effectiveSettings, issues, cancellationToken).ConfigureAwait(false);
         var resolvedWebHosts = ResolveWebHosts(revisionContext.Revision.WebHosts, effectiveSettings, issues);
 
-        await ValidateResolvedPortsAsync(resolvedPorts, request.ServerId, issues, cancellationToken).ConfigureAwait(false);
+        var isWindowsGameType = string.Equals(revisionContext.GameType.Type, "windows", StringComparison.OrdinalIgnoreCase);
+        await ValidateResolvedPortsAsync(resolvedPorts, request.ServerId, isWindowsGameType, issues, cancellationToken).ConfigureAwait(false);
 
         return new GameServerResolutionContext
         {
@@ -553,6 +560,7 @@ public sealed class GameServerValidationService
     private async Task ValidateResolvedPortsAsync(
         IReadOnlyList<GameServerResolvedPortDto> resolvedPorts,
         string? currentServerId,
+        bool isWindowsGameType,
         List<GameServerValidationIssueDto> issues,
         CancellationToken cancellationToken)
     {
@@ -560,7 +568,9 @@ public sealed class GameServerValidationService
         ArgumentNullException.ThrowIfNull(issues);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var occupiedPorts = await GetOccupiedPortsAsync(currentServerId, cancellationToken).ConfigureAwait(false);
+        var occupiedPorts = isWindowsGameType
+            ? await GetWindowsOccupiedPortsAsync(resolvedPorts, currentServerId, cancellationToken).ConfigureAwait(false)
+            : await GetOccupiedPortsAsync(currentServerId, cancellationToken).ConfigureAwait(false);
 
         foreach (var port in resolvedPorts)
         {
@@ -582,6 +592,57 @@ public sealed class GameServerValidationService
                 issues.Add(CreateIssue("PortUnavailable", $"Published port '{port.PublishedPort}/{port.Protocol}' is already in use by another managed server.", scope));
             }
         }
+    }
+
+    private async Task<HashSet<string>> GetWindowsOccupiedPortsAsync(
+        IReadOnlyList<GameServerResolvedPortDto> resolvedPorts,
+        string? currentServerId,
+        CancellationToken cancellationToken)
+    {
+        var occupiedPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (nodeAgentDiscovery is null || windowsAgentOperations is null || resolvedPorts.Count == 0)
+        {
+            return occupiedPorts;
+        }
+
+        try
+        {
+            var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
+            var winAgent = allAgents.FirstOrDefault(a =>
+                string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy);
+            if (winAgent is null)
+            {
+                return occupiedPorts;
+            }
+
+            // If this server is already running on the Windows Agent, skip live host port checks so editing doesn't conflict with itself.
+            if (!string.IsNullOrWhiteSpace(currentServerId))
+            {
+                var runningInfo = await windowsAgentOperations.GetServerInfoAsync(winAgent.InternalUrl, currentServerId, cancellationToken).ConfigureAwait(false);
+                if (runningInfo is not null && string.Equals(runningInfo.Status, "Running", StringComparison.OrdinalIgnoreCase))
+                {
+                    return occupiedPorts;
+                }
+            }
+
+            var portsToCheck = resolvedPorts
+                .Where(p => p.PublishedPort > 0)
+                .Select(p => (p.PublishedPort, p.Protocol))
+                .Distinct()
+                .ToList();
+
+            var usages = await windowsAgentOperations.CheckPortsBatchAsync(winAgent.InternalUrl, portsToCheck, cancellationToken).ConfigureAwait(false);
+            foreach (var usage in usages.Where(u => u.IsInUse))
+            {
+                occupiedPorts.Add(BuildPortKey(usage.Port, usage.Protocol));
+            }
+        }
+        catch
+        {
+            // Best effort: do not fail validation if the Windows Agent port probe is unreachable.
+        }
+
+        return occupiedPorts;
     }
 
     /// <summary>

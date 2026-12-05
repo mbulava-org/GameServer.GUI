@@ -150,4 +150,39 @@ public class FilesControllerTests
         // Assert
         Assert.IsType<OkObjectResult>(result);
     }
+
+    [Fact]
+    public async Task WriteAndReadServerFile_WithValidServerIdAndSubPath_UsesServerRoot()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"win-agent-files-{Guid.NewGuid():N}");
+        var options = Microsoft.Extensions.Options.Options.Create(new GameServer.Windows.Agent.Configurations.WindowsAgentOptions
+        {
+            Storage = new GameServer.Windows.Agent.Configurations.StorageOptions
+            {
+                BaseInstancesDirectory = tempRoot
+            }
+        });
+        var controller = new FilesController(_fileManagerMock.Object, _loggerMock.Object, options);
+        var expectedPath = Path.GetFullPath(Path.Combine(tempRoot, "aska-01", "server properties.txt"));
+
+        _fileManagerMock.Setup(m => m.WriteTextFileAsync(expectedPath, "display name = ASKA", It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _fileManagerMock.Setup(m => m.ReadTextFileAsync(expectedPath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("display name = ASKA");
+
+        var writeResult = await controller.WriteServerFile("aska-01", "server properties.txt", new FilesController.FileContentRequest { Content = "display name = ASKA" }, CancellationToken.None);
+        var readResult = await controller.ReadServerFile("aska-01", "server properties.txt", CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(writeResult);
+        var contentResult = Assert.IsType<ContentResult>(readResult);
+        Assert.Equal("display name = ASKA", contentResult.Content);
+    }
+
+    [Fact]
+    public async Task WriteServerFile_WithPathTraversal_ReturnsBadRequest()
+    {
+        var result = await _controller.WriteServerFile("aska-01", "..\\outside.txt", new FilesController.FileContentRequest { Content = "x" }, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+    }
 }

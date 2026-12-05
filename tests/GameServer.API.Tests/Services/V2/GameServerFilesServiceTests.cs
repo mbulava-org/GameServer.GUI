@@ -243,4 +243,53 @@ public class GameServerFilesServiceTests
 
         await _service.CreateDirectoryAsync(serverId, "/data", "plugins");
     }
+
+    [Fact]
+    public async Task ListAndReadFiles_WhenWindowsAgentHostsServer_RoutesToWindowsAgentFilesApi()
+    {
+        const string serverId = "aska-01";
+        var winAgent = new NodeAgentEndpoint
+        {
+            NodeId = "win-node",
+            InternalUrl = "http://win-host:5180",
+            HostType = "windows",
+            IsHealthy = true
+        };
+
+        _nodeAgentDiscoveryMock.Setup(d => d.GetAgentForServerAsync(serverId))
+            .ReturnsAsync(winAgent);
+
+        _httpHandlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.Is<HttpRequestMessage>(req =>
+                    req.Method == HttpMethod.Get &&
+                    req.RequestUri!.ToString().StartsWith("http://win-host:5180/api/files/servers/aska-01?subPath=", StringComparison.OrdinalIgnoreCase)),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage
+            {
+                StatusCode = HttpStatusCode.OK,
+                Content = new StringContent("[{\"name\":\"server properties.txt\",\"relativePath\":\"server properties.txt\",\"isDirectory\":false,\"sizeBytes\":128}]", System.Text.Encoding.UTF8, "application/json")
+            });
+
+        _httpHandlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.Is<HttpRequestMessage>(req =>
+                    req.Method == HttpMethod.Get &&
+                    req.RequestUri!.ToString().Contains("/api/files/servers/aska-01/content?subPath=")),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage
+            {
+                StatusCode = HttpStatusCode.OK,
+                Content = new StringContent("display name = Viking Clan", System.Text.Encoding.UTF8, "text/plain")
+            });
+
+        var listResult = await _service.ListFilesAsync(serverId, "/");
+        var text = await _service.GetFileContentTextAsync(serverId, "/", "server properties.txt");
+
+        var item = Assert.Single(listResult.Items);
+        Assert.Equal("server properties.txt", item.Name);
+        Assert.Equal("display name = Viking Clan", text);
+    }
 }
