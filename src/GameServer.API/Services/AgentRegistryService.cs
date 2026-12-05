@@ -45,6 +45,8 @@ namespace GameServer.API.Services
                 TaskId = string.Empty, // Not used in registration-based system
                 ContainerId = string.Empty, // Agent's own container ID not needed
                 IsManagerNode = info.IsManagerNode,
+                HostType = string.IsNullOrWhiteSpace(info.HostType) ? "docker" : info.HostType.Trim().ToLowerInvariant(),
+                Capabilities = info.Capabilities != null ? new List<string>(info.Capabilities) : new List<string>(),
                 NodeLabels = info.NodeLabels ?? new(StringComparer.OrdinalIgnoreCase)
             };
 
@@ -52,12 +54,13 @@ namespace GameServer.API.Services
             _connectionByNode[info.NodeId] = connectionId;
 
             _logger.LogInformation(
-                "Agent registered: Node={NodeName} ({NodeId}), ConnectionId={ConnectionId}, Url={Url}, Capabilities={Capabilities}, Manager={IsManager}",
+                "Agent registered: Node={NodeName} ({NodeId}), ConnectionId={ConnectionId}, Url={Url}, HostType={HostType}, Capabilities={Capabilities}, Manager={IsManager}",
                 info.NodeName,
                 info.NodeId,
                 connectionId,
                 info.InternalUrl,
-                string.Join(", ", info.Capabilities),
+                endpoint.HostType,
+                string.Join(", ", endpoint.Capabilities),
                 info.IsManagerNode);
         }
 
@@ -78,6 +81,59 @@ namespace GameServer.API.Services
                 agent.NodeName,
                 agent.NodeId,
                 health);
+        }
+
+        public void UpdateAgentHeartbeat(string connectionId, AgentHeartbeatInfo heartbeat)
+        {
+            ArgumentNullException.ThrowIfNull(heartbeat);
+
+            if (!_agentsByConnection.TryGetValue(connectionId, out var agent))
+            {
+                _logger.LogWarning("Received heartbeat from unknown agent: ConnectionId={ConnectionId}", connectionId);
+                return;
+            }
+
+            // Update last heartbeat time
+            agent.LastHeartbeat = DateTime.UtcNow;
+            agent.IsHealthy = string.Equals(heartbeat.Health, "healthy", StringComparison.OrdinalIgnoreCase);
+
+            // Only replace target mappings when the heartbeat explicitly carries ContainerIds or ServerIds
+            // (e.g. Windows Agent or legacy callers). Docker agents report managed containers via UpdateManagedContainers.
+            if (heartbeat.ContainerIds is not null || heartbeat.ServerIds is not null)
+            {
+                var targetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (heartbeat.ContainerIds != null)
+                {
+                    foreach (var id in heartbeat.ContainerIds.Where(s => !string.IsNullOrWhiteSpace(s)))
+                    {
+                        targetIds.Add(id);
+                    }
+                }
+
+                if (heartbeat.ServerIds != null)
+                {
+                    foreach (var id in heartbeat.ServerIds.Where(s => !string.IsNullOrWhiteSpace(s)))
+                    {
+                        targetIds.Add(id);
+                    }
+                }
+
+                ReplaceAgentTargets(connectionId, targetIds);
+
+                _logger.LogDebug(
+                    "Agent heartbeat: Node={NodeName} ({NodeId}), Health={Health}, Targets={TargetCount}",
+                    agent.NodeName,
+                    agent.NodeId,
+                    heartbeat.Health,
+                    targetIds.Count);
+                return;
+            }
+
+            _logger.LogDebug(
+                "Agent heartbeat: Node={NodeName} ({NodeId}), Health={Health}",
+                agent.NodeName,
+                agent.NodeId,
+                heartbeat.Health);
         }
 
         public void UpdateManagedContainers(string connectionId, AgentManagedContainerSnapshot snapshot)
@@ -135,9 +191,16 @@ namespace GameServer.API.Services
         // Backward-compatible path used by tests and legacy callers that still publish container maps.
         public void UpdateAgentContainers(string connectionId, List<string> containerIds)
         {
-            UpdateAgentHeartbeat(connectionId, "healthy");
+            UpdateAgentHeartbeat(connectionId, new AgentHeartbeatInfo
+            {
+                ContainerIds = containerIds ?? new List<string>(),
+                Health = "healthy",
+                Timestamp = DateTime.UtcNow
+            });
+        }
 
-            // Remove old container mappings for this agent
+        private void ReplaceAgentTargets(string connectionId, IEnumerable<string> targetIds)
+        {
             var oldContainers = _containerToConnection
                 .Where(kvp => kvp.Value == connectionId)
                 .Select(kvp => kvp.Key)
@@ -148,10 +211,9 @@ namespace GameServer.API.Services
                 _containerToConnection.TryRemove(oldId, out _);
             }
 
-            // Add new container mappings
-            foreach (var containerId in containerIds)
+            foreach (var id in targetIds)
             {
-                _containerToConnection[containerId] = connectionId;
+                _containerToConnection[id] = connectionId;
             }
         }
 
@@ -178,7 +240,7 @@ namespace GameServer.API.Services
             }
 
             _logger.LogWarning(
-                "Agent disconnected: Node={NodeName} ({NodeId}), ConnectionId={ConnectionId}, Containers={ContainerCount}",
+                "Agent disconnected: Node={NodeName} ({NodeId}), ConnectionId={ConnectionId}, Targets={TargetCount}",
                 agent.NodeName,
                 agent.NodeId,
                 connectionId,
@@ -187,6 +249,11 @@ namespace GameServer.API.Services
 
         public NodeAgentEndpoint? GetAgentForContainer(string containerId)
         {
+            if (string.IsNullOrWhiteSpace(containerId))
+            {
+                return null;
+            }
+
             if (_containerToConnection.TryGetValue(containerId, out var connectionId) &&
                 _agentsByConnection.TryGetValue(connectionId, out var agent))
             {
@@ -215,6 +282,16 @@ namespace GameServer.API.Services
             return null;
         }
 
+        public NodeAgentEndpoint? GetAgentForServer(string serverId)
+        {
+            if (string.IsNullOrWhiteSpace(serverId))
+            {
+                return null;
+            }
+
+            return GetAgentForContainer(serverId);
+        }
+
         public List<NodeAgentEndpoint> GetAllAgents()
         {
             return _agentsByConnection.Values.ToList();
@@ -224,6 +301,22 @@ namespace GameServer.API.Services
         {
             return _agentsByConnection.Values
                 .Where(IsAgentHealthy)
+                .ToList();
+        }
+
+        public List<NodeAgentEndpoint> GetAgentsByHostType(string hostType)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(hostType);
+            return _agentsByConnection.Values
+                .Where(a => string.Equals(a.HostType, hostType, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        public List<NodeAgentEndpoint> GetAgentsByCapability(string capability)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(capability);
+            return _agentsByConnection.Values
+                .Where(a => a.Capabilities.Contains(capability, StringComparer.OrdinalIgnoreCase))
                 .ToList();
         }
 

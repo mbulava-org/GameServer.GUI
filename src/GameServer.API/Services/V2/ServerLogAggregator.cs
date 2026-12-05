@@ -194,6 +194,12 @@ public sealed class ServerLogAggregator : IServerLogAggregator, IAsyncDisposable
                     agent = await discovery.GetAgentForServerAsync(_serverId).ConfigureAwait(false);
                     if (agent != null)
                     {
+                        if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+                        {
+                            containerId = _serverId;
+                            break;
+                        }
+
                         containerId = await Hubs.ServerLogsHub.ResolveContainerIdAsync(agent, _serverId, cancellationToken).ConfigureAwait(false);
                         if (!string.IsNullOrWhiteSpace(containerId))
                         {
@@ -213,15 +219,19 @@ public sealed class ServerLogAggregator : IServerLogAggregator, IAsyncDisposable
                     return;
                 }
 
-                if (string.IsNullOrWhiteSpace(containerId))
+                var targetId = string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase)
+                    ? _serverId
+                    : containerId;
+
+                if (string.IsNullOrWhiteSpace(targetId))
                 {
-                    _logger.LogWarning("Cannot aggregate logs: no container for server {ServerId} on agent {AgentUrl}", _serverId, agent.InternalUrl);
+                    _logger.LogWarning("Cannot aggregate logs: no target identifier for server {ServerId} on agent {AgentUrl}", _serverId, agent.InternalUrl);
                     return;
                 }
 
                 await foreach (var line in nodeAgentClient.StreamContainerLogsAsync(
                     agent.InternalUrl,
-                    containerId,
+                    targetId,
                     follow: true,
                     tailLines: 1000,
                     timestamps: true,

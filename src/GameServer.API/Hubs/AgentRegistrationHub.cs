@@ -79,7 +79,7 @@ namespace GameServer.API.Hubs
                 connectionId,
                 heartbeat.Health);
 
-            _agentRegistry.UpdateAgentHeartbeat(connectionId, heartbeat.Health);
+            _agentRegistry.UpdateAgentHeartbeat(connectionId, heartbeat);
 
             await Task.CompletedTask;
         }
