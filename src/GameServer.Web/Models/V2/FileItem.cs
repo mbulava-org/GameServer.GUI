@@ -17,6 +17,17 @@ public sealed record FileItem
     public string? Permissions { get; set; }
 }
 
+public sealed record PagedFileList
+{
+    public IReadOnlyList<FileItem> Items { get; init; } = [];
+
+    public int TotalCount { get; init; }
+
+    public int Page { get; init; }
+
+    public int PageSize { get; init; }
+}
+
 public sealed class UploadProgress
 {
     public string FileName { get; set; } = string.Empty;

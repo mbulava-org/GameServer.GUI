@@ -7,6 +7,7 @@ using GameServer.API.Interfaces;
 using GameServer.API.Models;
 using GameServer.API.Models.V2;
 using GameServer.API.Repositories.V2;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 
 namespace GameServer.API.Services.V2;
@@ -16,18 +17,77 @@ public sealed class GameServerFilesService(
     IMountTypeConfigRepository mountTypeConfigRepository,
     INodeAgentDiscovery nodeAgentDiscovery,
     IHttpClientFactory httpClientFactory,
+    IMemoryCache memoryCache,
     ILogger<GameServerFilesService> logger,
     IServerResourceMonitor? serverResourceMonitor = null,
     IGameTypeRepository? gameTypeRepository = null)
     : IGameServerFilesService
 {
-    public async Task<IReadOnlyList<FileItemDto>> ListFilesAsync(
+    private const string ListCachePrefix = "files:list";
+    private static readonly TimeSpan ListCacheTtl = TimeSpan.FromSeconds(30);
+    private readonly object listCacheKeysLock = new();
+    private readonly HashSet<string> listCacheKeys = new(StringComparer.Ordinal);
+    private long listCacheHits;
+    private long listCacheMisses;
+    private long listCacheWrites;
+    private long listCacheInvalidationRemovals;
+
+    private static string NormalizePathPart(string? value)
+    {
+        var normalized = string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : value.Replace('\\', '/').Trim();
+
+        return normalized;
+    }
+
+    private static string BuildListCacheKey(string serverId, string volumeContainerPath, string? subPath, int page, int pageSize)
+    {
+        return string.Join('|',
+            ListCachePrefix,
+            NormalizePathPart(serverId),
+            NormalizePathPart(volumeContainerPath),
+            NormalizePathPart(subPath),
+            page.ToString(CultureInfo.InvariantCulture),
+            pageSize.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static string BuildListCachePrefix(string serverId, string volumeContainerPath)
+    {
+        return string.Join('|',
+            ListCachePrefix,
+            NormalizePathPart(serverId),
+            NormalizePathPart(volumeContainerPath));
+    }
+    public async Task<PagedFileListDto> ListFilesAsync(
         string serverId,
         string volumeContainerPath,
         string? subPath = null,
+        int page = 1,
+        int pageSize = 250,
+        string? search = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 25, 1000);
+
+        var shouldCacheList = string.IsNullOrWhiteSpace(search);
+        var cacheKey = shouldCacheList
+            ? BuildListCacheKey(serverId, volumeContainerPath, subPath, page, pageSize)
+            : null;
+
+        if (cacheKey is not null && memoryCache.TryGetValue(cacheKey, out PagedFileListDto? cached) && cached is not null)
+        {
+            RecordListCacheTelemetry(isHit: true, serverId, volumeContainerPath);
+            return cached;
+        }
+
+        if (shouldCacheList)
+        {
+            RecordListCacheTelemetry(isHit: false, serverId, volumeContainerPath);
+        }
 
         var (agent, containerId) = await ResolveAgentAndContainerAsync(serverId, cancellationToken).ConfigureAwait(false);
         if (agent != null && !string.IsNullOrWhiteSpace(containerId))
@@ -43,7 +103,7 @@ public sealed class GameServerFilesService(
                 if (files is not null && files.Count > 0)
                 {
                     var normalizedVolume = (volumeContainerPath ?? "/").Replace('\\', '/').TrimEnd('/');
-                    return files.Select(f =>
+                    var normalized = files.Select(f =>
                     {
                         var p = (f.Path ?? string.Empty).Replace('\\', '/');
                         if (!string.IsNullOrEmpty(normalizedVolume) && p.StartsWith(normalizedVolume + "/", StringComparison.OrdinalIgnoreCase))
@@ -61,9 +121,10 @@ public sealed class GameServerFilesService(
 
                         return f with { Path = p };
                     }).ToList();
+                    return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult(normalized, page, pageSize, search));
                 }
 
-                return [];
+                return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult([], page, pageSize, search));
             }
 
             logger.LogWarning("Agent {AgentUrl} returned status {StatusCode} when listing files for container {ContainerId} at {Path}", agent.InternalUrl, response.StatusCode, containerId, targetPath);
@@ -84,7 +145,7 @@ public sealed class GameServerFilesService(
                     if (files is not null && files.Count > 0)
                     {
                         var normalizedBase = glusterPath.Replace('\\', '/').TrimEnd('/');
-                        return files.Select(f =>
+                        var normalized = files.Select(f =>
                         {
                             var p = (f.Path ?? string.Empty).Replace('\\', '/');
                             if (!string.IsNullOrEmpty(normalizedBase) && p.StartsWith(normalizedBase + "/", StringComparison.OrdinalIgnoreCase))
@@ -102,20 +163,21 @@ public sealed class GameServerFilesService(
 
                             return f with { Path = p };
                         }).ToList();
+                        return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult(normalized, page, pageSize, search));
                     }
 
-                    return [];
+                    return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult([], page, pageSize, search));
                 }
             }
 
             if (Directory.Exists(glusterPath))
             {
-                return ListFilesFromLocalDisk(glusterPath, volumeContainerPath, subPath);
+                return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult(ListFilesFromLocalDisk(glusterPath, volumeContainerPath, subPath), page, pageSize, search));
             }
             if (isFileBind && File.Exists(glusterPath))
             {
                 var fileInfo = new FileInfo(glusterPath);
-                return [new FileItemDto
+                return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult([new FileItemDto
                 {
                     Name = fileInfo.Name,
                     Path = fileInfo.Name,
@@ -124,7 +186,7 @@ public sealed class GameServerFilesService(
                     LastModified = fileInfo.LastWriteTimeUtc,
                     Extension = fileInfo.Extension,
                     Permissions = "-rw-r--r--"
-                }];
+                }], page, pageSize, search));
             }
         }
 
@@ -132,11 +194,137 @@ public sealed class GameServerFilesService(
         var (localPath, _) = await TryResolveLocalNfsPathAsync(serverId, volumeContainerPath, subPath, cancellationToken);
         if (!string.IsNullOrWhiteSpace(localPath) && Directory.Exists(localPath))
         {
-            return ListFilesFromLocalDisk(localPath, volumeContainerPath, subPath);
+            return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult(ListFilesFromLocalDisk(localPath, volumeContainerPath, subPath), page, pageSize, search));
         }
 
         logger.LogDebug("No active container, GlusterFS endpoint, or local NFS directory found for server {ServerId} at volume {VolumePath}", serverId, volumeContainerPath);
-        return [];
+        return FinalizeListResult(cacheKey, shouldCacheList, CreatePagedResult([], page, pageSize, search));
+    }
+
+    private PagedFileListDto FinalizeListResult(string? cacheKey, bool shouldCacheList, PagedFileListDto result)
+    {
+        if (shouldCacheList && !string.IsNullOrWhiteSpace(cacheKey))
+        {
+            memoryCache.Set(cacheKey, result, ListCacheTtl);
+            Interlocked.Increment(ref listCacheWrites);
+            lock (listCacheKeysLock)
+            {
+                listCacheKeys.Add(cacheKey);
+            }
+        }
+
+        return result;
+    }
+
+    private void InvalidateListCache(string serverId, string volumeContainerPath)
+    {
+        var prefix = BuildListCachePrefix(serverId, volumeContainerPath);
+        List<string> toRemove;
+
+        lock (listCacheKeysLock)
+        {
+            toRemove = listCacheKeys
+                .Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+                .ToList();
+
+            foreach (var key in toRemove)
+            {
+                listCacheKeys.Remove(key);
+            }
+        }
+
+        foreach (var key in toRemove)
+        {
+            memoryCache.Remove(key);
+        }
+
+        if (toRemove.Count > 0)
+        {
+            Interlocked.Add(ref listCacheInvalidationRemovals, toRemove.Count);
+            logger.LogInformation("File list cache invalidated {Count} entry(ies) for {ServerId}:{VolumePath}", toRemove.Count, serverId, volumeContainerPath);
+        }
+    }
+
+    private void RecordListCacheTelemetry(bool isHit, string serverId, string volumeContainerPath)
+    {
+        if (isHit)
+        {
+            Interlocked.Increment(ref listCacheHits);
+        }
+        else
+        {
+            Interlocked.Increment(ref listCacheMisses);
+        }
+
+        var hits = Volatile.Read(ref listCacheHits);
+        var misses = Volatile.Read(ref listCacheMisses);
+        var total = hits + misses;
+        if (total > 0 && total % 25 == 0)
+        {
+            var writes = Volatile.Read(ref listCacheWrites);
+            var invalidated = Volatile.Read(ref listCacheInvalidationRemovals);
+            var hitRate = (hits * 100.0) / total;
+            logger.LogInformation(
+                "File list cache stats for {ServerId}:{VolumePath} -> hit-rate {HitRate:F1}% ({Hits}/{Total}), writes {Writes}, invalidated {Invalidated}",
+                serverId,
+                volumeContainerPath,
+                hitRate,
+                hits,
+                total,
+                writes,
+                invalidated);
+        }
+    }
+
+    public FileListCacheMetricsDto GetListCacheMetrics()
+    {
+        var hits = Volatile.Read(ref listCacheHits);
+        var misses = Volatile.Read(ref listCacheMisses);
+        var writes = Volatile.Read(ref listCacheWrites);
+        var invalidated = Volatile.Read(ref listCacheInvalidationRemovals);
+        var total = hits + misses;
+        var hitRate = total > 0 ? (hits * 100.0) / total : 0;
+
+        int activeEntries;
+        lock (listCacheKeysLock)
+        {
+            activeEntries = listCacheKeys.Count;
+        }
+
+        return new FileListCacheMetricsDto
+        {
+            Hits = hits,
+            Misses = misses,
+            Writes = writes,
+            InvalidatedEntries = invalidated,
+            ActiveEntries = activeEntries,
+            HitRatePercent = Math.Round(hitRate, 1)
+        };
+    }
+
+    private static PagedFileListDto CreatePagedResult(IReadOnlyList<FileItemDto> source, int page, int pageSize, string? search)
+    {
+        IEnumerable<FileItemDto> query = source;
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            query = query.Where(file =>
+                file.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                file.Path.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var filtered = query.ToList();
+        var totalCount = filtered.Count;
+        var skip = (page - 1) * pageSize;
+        var pageItems = filtered.Skip(skip).Take(pageSize).ToList();
+
+        return new PagedFileListDto
+        {
+            Items = pageItems,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
     }
 
     private static IReadOnlyList<FileItemDto> ListFilesFromLocalDisk(string localDirectoryPath, string volumeContainerPath, string? subPath)
@@ -355,6 +543,7 @@ public sealed class GameServerFilesService(
             if (response.IsSuccessStatusCode)
             {
                 logger.LogInformation("Saved text file via agent to container {ContainerId} at {Path}", containerId, targetPath);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 
@@ -373,6 +562,7 @@ public sealed class GameServerFilesService(
                 if (response.IsSuccessStatusCode)
                 {
                     logger.LogInformation("Saved text file via GlusterFS agent {AgentUrl} at {Path}", glusterSaveAgent.InternalUrl, glusterSavePath);
+                    InvalidateListCache(serverId, volumeContainerPath);
                     return;
                 }
 
@@ -387,6 +577,7 @@ public sealed class GameServerFilesService(
 
             await File.WriteAllTextAsync(glusterSavePath, content, cancellationToken).ConfigureAwait(false);
             logger.LogInformation("Saved text file directly to local GlusterFS storage at {Path}", glusterSavePath);
+            InvalidateListCache(serverId, volumeContainerPath);
             return;
         }
 
@@ -409,6 +600,7 @@ public sealed class GameServerFilesService(
             );
 
             logger.LogInformation("Saved text file directly to local NFS storage at {Path} (ownership preserved)", localPath);
+            InvalidateListCache(serverId, volumeContainerPath);
             return;
         }
 
@@ -443,6 +635,7 @@ public sealed class GameServerFilesService(
             if (response.IsSuccessStatusCode)
             {
                 logger.LogInformation("Uploaded file {FileName} via agent to container {ContainerId} at {Dir}", safeFileName, containerId, targetDir);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 
@@ -465,6 +658,7 @@ public sealed class GameServerFilesService(
                 if (response.IsSuccessStatusCode)
                 {
                     logger.LogInformation("Uploaded file {FileName} via GlusterFS agent to {Path}", safeFileName, glusterUploadPath);
+                    InvalidateListCache(serverId, volumeContainerPath);
                     return;
                 }
 
@@ -507,6 +701,7 @@ public sealed class GameServerFilesService(
             );
 
             logger.LogInformation("Uploaded file {FileName} directly to local NFS storage at {Dir} (ownership preserved)", safeFileName, localDir);
+            InvalidateListCache(serverId, volumeContainerPath);
             return;
         }
 
@@ -532,6 +727,7 @@ public sealed class GameServerFilesService(
             if (response.IsSuccessStatusCode)
             {
                 logger.LogInformation("Created directory {Path} via agent in container {ContainerId}", targetDir, containerId);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 
@@ -550,6 +746,7 @@ public sealed class GameServerFilesService(
                 if (response.IsSuccessStatusCode)
                 {
                     logger.LogInformation("Created directory {Path} via GlusterFS agent", glusterDir);
+                    InvalidateListCache(serverId, volumeContainerPath);
                     return;
                 }
 
@@ -561,6 +758,7 @@ public sealed class GameServerFilesService(
                 Directory.CreateDirectory(glusterDir);
                 logger.LogInformation("Created directory directly on local GlusterFS storage at {Path}", glusterDir);
             }
+            InvalidateListCache(serverId, volumeContainerPath);
             return;
         }
 
@@ -581,6 +779,7 @@ public sealed class GameServerFilesService(
             );
 
             logger.LogInformation("Created directory directly on local NFS storage at {Path} (ownership preserved)", localDir);
+            InvalidateListCache(serverId, volumeContainerPath);
             return;
         }
 
@@ -607,6 +806,7 @@ public sealed class GameServerFilesService(
             if (response.IsSuccessStatusCode)
             {
                 logger.LogInformation("Deleted item {Path} (recursive={Recursive}) via agent in container {ContainerId}", targetPath, recursive, containerId);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 
@@ -625,6 +825,7 @@ public sealed class GameServerFilesService(
                 if (response.IsSuccessStatusCode)
                 {
                     logger.LogInformation("Deleted item {Path} (recursive={Recursive}) via GlusterFS agent", glusterDelPath, recursive);
+                    InvalidateListCache(serverId, volumeContainerPath);
                     return;
                 }
 
@@ -635,12 +836,14 @@ public sealed class GameServerFilesService(
             {
                 File.Delete(glusterDelPath);
                 logger.LogInformation("Deleted file directly from local GlusterFS storage at {Path}", glusterDelPath);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
             if (Directory.Exists(glusterDelPath))
             {
                 Directory.Delete(glusterDelPath, recursive);
                 logger.LogInformation("Deleted directory directly from local GlusterFS storage at {Path}", glusterDelPath);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 
@@ -655,12 +858,14 @@ public sealed class GameServerFilesService(
             {
                 File.Delete(localPath);
                 logger.LogInformation("Deleted file directly from local NFS storage at {Path}", localPath);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
             if (Directory.Exists(localPath))
             {
                 Directory.Delete(localPath, recursive);
                 logger.LogInformation("Deleted directory directly from local NFS storage at {Path}", localPath);
+                InvalidateListCache(serverId, volumeContainerPath);
                 return;
             }
 

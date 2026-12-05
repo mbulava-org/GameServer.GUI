@@ -269,6 +269,7 @@
 @code {
     [Parameter] public string? ServerId { get; set; }
     [Parameter] public bool AutoConnect { get; set; } = true;
+    [Parameter] public bool IsActive { get; set; } = true;
     [Parameter] public string? ContainerId { get; set; }
     [Parameter] public string? ServerStatus { get; set; }
 
@@ -344,11 +345,20 @@
     {
         _previousServerStatus = ServerStatus;
         _previousServerId = ServerId;
-        await LoadInstancesAsync();
+        if (IsActive)
+        {
+            await LoadInstancesAsync();
+        }
     }
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!IsActive)
+        {
+            await DisconnectAsync();
+            return;
+        }
+
         var statusChanged = !string.Equals(_previousServerStatus, ServerStatus, StringComparison.OrdinalIgnoreCase);
         var serverChanged = !string.Equals(_previousServerId, ServerId, StringComparison.OrdinalIgnoreCase);
 
@@ -536,7 +546,7 @@
 
             try
             {
-                if (AutoConnect && !string.IsNullOrEmpty(ServerId))
+                if (IsActive && AutoConnect && !string.IsNullOrEmpty(ServerId))
                 {
                     if (isLiveMode && IsServerActive)
                     {

@@ -19,14 +19,25 @@ public sealed class GameServersFilesController(
     IServerAuthorizationService? serverAuthorizationService = null)
     : ControllerBase
 {
+    [HttpGet("~/api/v2/admin/diagnostics/files-cache")]
+    [Authorize(Roles = "Admin")]
+    [ProducesResponseType(typeof(FileListCacheMetricsDto), StatusCodes.Status200OK)]
+    public IActionResult GetFileListCacheMetrics()
+    {
+        return Ok(filesService.GetListCacheMetrics());
+    }
+
     [HttpGet]
-    [ProducesResponseType(typeof(IReadOnlyList<FileItemDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PagedFileListDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> List(
         string serverId,
         [FromQuery] string volumePath,
         [FromQuery] string? subPath = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 250,
+        [FromQuery] string? search = null,
         CancellationToken cancellationToken = default)
     {
         if (serverAuthorizationService is not null && !await serverAuthorizationService.CanViewServerAsync(User, serverId, cancellationToken))
@@ -41,7 +52,7 @@ public sealed class GameServersFilesController(
 
         try
         {
-            var files = await filesService.ListFilesAsync(serverId, volumePath, subPath, cancellationToken);
+            var files = await filesService.ListFilesAsync(serverId, volumePath, subPath, page, pageSize, search, cancellationToken);
             return Ok(files);
         }
         catch (KeyNotFoundException ex)

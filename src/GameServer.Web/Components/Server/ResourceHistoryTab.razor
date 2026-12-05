@@ -425,6 +425,9 @@
     public bool AutoConnect { get; set; } = true;
 
     [Parameter]
+    public bool IsActive { get; set; } = true;
+
+    [Parameter]
     public IResourceMonitoringClient? Client { get; set; }
 
     private IResourceMonitoringClient? client;
@@ -458,6 +461,8 @@
     private string selectedRangeKey = "1h";
     private DateTime? customFrom;
     private DateTime? customTo;
+    private bool wasActive;
+    private string? previousServerId;
 
     public sealed class ResourceHistoryChartPoint
     {
@@ -495,9 +500,27 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        await LoadHistoryAsync();
+        if (!IsActive)
+        {
+            if (isConnected || isConnecting)
+            {
+                await DisconnectAsync();
+            }
 
-        if (AutoConnect)
+            wasActive = false;
+            return;
+        }
+
+        var serverChanged = !string.Equals(previousServerId, ServerId, StringComparison.Ordinal);
+        if (!wasActive || serverChanged)
+        {
+            await LoadHistoryAsync();
+        }
+
+        previousServerId = ServerId;
+        wasActive = true;
+
+        if (AutoConnect && !isConnected && !isConnecting)
         {
             await ConnectAndSubscribeAsync();
         }

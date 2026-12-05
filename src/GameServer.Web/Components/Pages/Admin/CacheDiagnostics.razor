@@ -1,0 +1,119 @@
+@page "/admin/diagnostics/cache"
+@attribute [Authorize(Roles = "Admin")]
+@using GameServer.Web.Models.V2
+@using GameServer.Web.Services.V2
+@inject IGameServerFilesApiService FilesApi
+@inject NotificationService NotificationService
+
+<PageTitle>Cache Diagnostics - Game Server Manager</PageTitle>
+
+<RadzenStack Gap="1.25rem">
+    <RadzenRow AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween">
+        <RadzenColumn Size="12" SizeMD="8">
+            <RadzenText TextStyle="TextStyle.H4" Style="font-weight: 700;" class="mb-0">Cache Diagnostics</RadzenText>
+            <RadzenText TextStyle="TextStyle.Body2" class="rz-text-secondary">File Manager listing cache performance counters (API-side)</RadzenText>
+        </RadzenColumn>
+        <RadzenColumn Size="12" SizeMD="4" class="rz-text-align-right">
+            <RadzenButton Icon="refresh" Text="Refresh" ButtonStyle="ButtonStyle.Light" Click="LoadMetricsAsync" Disabled="@isLoading" />
+        </RadzenColumn>
+    </RadzenRow>
+
+    <RadzenCard class="rz-shadow-2">
+        @if (isLoading)
+        {
+            <div class="text-center py-4">
+                <RadzenProgressBarCircular Mode="ProgressBarMode.Indeterminate" />
+            </div>
+        }
+        else
+        {
+            <RadzenRow Gap="1rem">
+                <RadzenColumn Size="12" SizeMD="4">
+                    <RadzenCard class="rz-shadow-1">
+                        <RadzenText TextStyle="TextStyle.Subtitle2">Hit Rate</RadzenText>
+                        <RadzenText TextStyle="TextStyle.H3" Style="font-weight:700;">@metrics.HitRatePercent.ToString("F1")%</RadzenText>
+                        <RadzenText TextStyle="TextStyle.Caption" class="rz-text-secondary">@metrics.Hits / @(metrics.Hits + metrics.Misses) lookups</RadzenText>
+                    </RadzenCard>
+                </RadzenColumn>
+
+                <RadzenColumn Size="12" SizeMD="4">
+                    <RadzenCard class="rz-shadow-1">
+                        <RadzenText TextStyle="TextStyle.Subtitle2">Cache Entries</RadzenText>
+                        <RadzenText TextStyle="TextStyle.H3" Style="font-weight:700;">@metrics.ActiveEntries</RadzenText>
+                        <RadzenText TextStyle="TextStyle.Caption" class="rz-text-secondary">Current in-memory tracked keys</RadzenText>
+                    </RadzenCard>
+                </RadzenColumn>
+
+                <RadzenColumn Size="12" SizeMD="4">
+                    <RadzenCard class="rz-shadow-1">
+                        <RadzenText TextStyle="TextStyle.Subtitle2">Invalidated</RadzenText>
+                        <RadzenText TextStyle="TextStyle.H3" Style="font-weight:700;">@metrics.InvalidatedEntries</RadzenText>
+                        <RadzenText TextStyle="TextStyle.Caption" class="rz-text-secondary">Entries removed by mutations</RadzenText>
+                    </RadzenCard>
+                </RadzenColumn>
+            </RadzenRow>
+
+            <RadzenDataList Data="@detailRows" TItem="MetricRow" WrapItems="false" class="mt-3">
+                <Template Context="row">
+                    <div class="d-flex justify-content-between border-bottom py-2">
+                        <strong>@row.Label</strong>
+                        <span>@row.Value</span>
+                    </div>
+                </Template>
+            </RadzenDataList>
+
+            @if (lastLoadedAtUtc.HasValue)
+            {
+                <div class="mt-2">
+                    <RadzenText TextStyle="TextStyle.Caption" class="rz-text-secondary">Last refreshed: @lastLoadedAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</RadzenText>
+                </div>
+            }
+        }
+    </RadzenCard>
+</RadzenStack>
+
+@code {
+    private FileListCacheMetrics metrics = new();
+    private bool isLoading = true;
+    private DateTime? lastLoadedAtUtc;
+
+    private sealed record MetricRow(string Label, string Value);
+
+    private IReadOnlyList<MetricRow> detailRows =>
+    [
+        new("Hits", metrics.Hits.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("Misses", metrics.Misses.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("Writes", metrics.Writes.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("Active Entries", metrics.ActiveEntries.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("Invalidated Entries", metrics.InvalidatedEntries.ToString(System.Globalization.CultureInfo.InvariantCulture))
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadMetricsAsync();
+    }
+
+    private async Task LoadMetricsAsync()
+    {
+        try
+        {
+            isLoading = true;
+            metrics = await FilesApi.GetCacheMetricsAsync();
+            lastLoadedAtUtc = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            NotificationService.Notify(new NotificationMessage
+            {
+                Severity = NotificationSeverity.Error,
+                Summary = "Diagnostics Failed",
+                Detail = ex.Message,
+                Duration = 4000
+            });
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}

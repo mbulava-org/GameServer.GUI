@@ -4,10 +4,15 @@ namespace GameServer.Web.Services.V2;
 
 public interface IGameServerFilesApiService
 {
-    Task<IReadOnlyList<FileItem>> ListFilesAsync(
+    Task<FileListCacheMetrics> GetCacheMetricsAsync(CancellationToken cancellationToken = default);
+
+    Task<PagedFileList> ListFilesAsync(
         string serverId,
         string volumePath,
         string? subPath = null,
+        int page = 1,
+        int pageSize = 250,
+        string? search = null,
         CancellationToken cancellationToken = default);
 
     Task<string> GetContentAsync(

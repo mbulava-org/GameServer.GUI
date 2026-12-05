@@ -16,6 +16,7 @@ public sealed class AdminScreensTests : BunitContext
 {
     private readonly Mock<IAuthApiService> _mockAuthApi = new();
     private readonly Mock<IGameServerV2ApiService> _mockServerApi = new();
+    private readonly Mock<IGameServerFilesApiService> _mockFilesApi = new();
 
     public AdminScreensTests()
     {
@@ -28,6 +29,7 @@ public sealed class AdminScreensTests : BunitContext
         Services.AddScoped<IUserTimeZoneService, UserTimeZoneService>();
         Services.AddSingleton(_mockAuthApi.Object);
         Services.AddSingleton(_mockServerApi.Object);
+        Services.AddSingleton(_mockFilesApi.Object);
     }
 
     [Fact]
@@ -237,6 +239,33 @@ public sealed class AdminScreensTests : BunitContext
             Assert.Contains("srv-1", cut.Markup);
             Assert.Contains("Minecraft", cut.Markup);
             Assert.Contains("Save Server Access", cut.Markup);
+        });
+    }
+
+    [Fact]
+    public void CacheDiagnostics_WhenLoaded_ShouldRenderMetrics()
+    {
+        _mockFilesApi.Setup(a => a.GetCacheMetricsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileListCacheMetrics
+            {
+                Hits = 42,
+                Misses = 8,
+                Writes = 20,
+                InvalidatedEntries = 6,
+                ActiveEntries = 5,
+                HitRatePercent = 84
+            });
+
+        var cut = Render<CacheDiagnostics>();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Cache Diagnostics", cut.Markup);
+            Assert.Contains("84.0%", cut.Markup);
+            Assert.Contains("Hits", cut.Markup);
+            Assert.Contains("Misses", cut.Markup);
+            Assert.Contains("42", cut.Markup);
+            Assert.Contains("8", cut.Markup);
         });
     }
 }

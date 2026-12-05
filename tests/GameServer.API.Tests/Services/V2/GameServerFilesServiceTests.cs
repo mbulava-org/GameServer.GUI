@@ -6,6 +6,7 @@ using GameServer.API.Models;
 using GameServer.API.Models.V2;
 using GameServer.API.Repositories.V2;
 using GameServer.API.Services.V2;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Moq.Protected;
@@ -40,6 +41,7 @@ public class GameServerFilesServiceTests
             _mountTypeConfigRepoMock.Object,
             _nodeAgentDiscoveryMock.Object,
             _httpClientFactoryMock.Object,
+            new MemoryCache(new MemoryCacheOptions()),
             NullLogger<GameServerFilesService>.Instance,
             _serverResourceMonitorMock.Object);
     }
@@ -93,13 +95,14 @@ public class GameServerFilesServiceTests
                 Content = new StringContent(JsonSerializer.Serialize(expectedFiles))
             });
 
-        var items = await _service.ListFilesAsync(serverId, "/data");
+        var result = await _service.ListFilesAsync(serverId, "/data");
 
-        Assert.NotNull(items);
-        Assert.Equal(2, items.Count);
-        var propItem = Assert.Single(items, i => i.Name == "server.properties");
+        Assert.NotNull(result);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(2, result.Items.Count);
+        var propItem = Assert.Single(result.Items, i => i.Name == "server.properties");
         Assert.Equal("server.properties", propItem.Path);
-        var worldItem = Assert.Single(items, i => i.Name == "worlds" && i.IsDirectory);
+        var worldItem = Assert.Single(result.Items, i => i.Name == "worlds" && i.IsDirectory);
         Assert.Equal("worlds", worldItem.Path);
     }
 
@@ -128,13 +131,14 @@ public class GameServerFilesServiceTests
                 Content = new StringContent(JsonSerializer.Serialize(expectedFiles))
             });
 
-        var items = await _service.ListFilesAsync(serverId, "/home/steam/server", "worlds");
+        var result = await _service.ListFilesAsync(serverId, "/home/steam/server", "worlds");
 
-        Assert.NotNull(items);
-        Assert.Equal(2, items.Count);
-        var dbItem = Assert.Single(items, i => i.Name == "world1.db");
+        Assert.NotNull(result);
+        Assert.Equal(2, result.TotalCount);
+        Assert.Equal(2, result.Items.Count);
+        var dbItem = Assert.Single(result.Items, i => i.Name == "world1.db");
         Assert.Equal("worlds/world1.db", dbItem.Path);
-        var backupItem = Assert.Single(items, i => i.Name == "backup");
+        var backupItem = Assert.Single(result.Items, i => i.Name == "backup");
         Assert.Equal("worlds/backup", backupItem.Path);
     }
 
@@ -164,10 +168,10 @@ public class GameServerFilesServiceTests
         _nodeAgentDiscoveryMock.Setup(d => d.GetAgentForServerAsync(serverId))
             .ReturnsAsync((NodeAgentEndpoint?)null);
 
-        var items = await _service.ListFilesAsync(serverId, "/data");
+        var result = await _service.ListFilesAsync(serverId, "/data");
 
-        Assert.NotNull(items);
-        Assert.Empty(items);
+        Assert.NotNull(result);
+        Assert.Empty(result.Items);
     }
 
     [Fact]

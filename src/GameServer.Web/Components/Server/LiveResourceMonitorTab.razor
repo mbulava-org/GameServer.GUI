@@ -152,6 +152,9 @@
     public bool AutoConnect { get; set; } = true;
 
     [Parameter]
+    public bool IsActive { get; set; } = true;
+
+    [Parameter]
     public IResourceMonitoringClient? Client { get; set; }
 
     private IResourceMonitoringClient? client;
@@ -164,12 +167,24 @@
     private double networkTxRate;
     private double diskReadRate;
     private double diskWriteRate;
+    private string? connectedServerId;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (AutoConnect)
+        if (!IsActive)
         {
-            await ConnectAndSubscribeAsync();
+            await DisconnectAsync();
+            connectedServerId = null;
+            return;
+        }
+
+        if (AutoConnect && !string.IsNullOrWhiteSpace(ServerId))
+        {
+            var serverChanged = !string.Equals(connectedServerId, ServerId, StringComparison.Ordinal);
+            if (serverChanged || (!isConnected && !isConnecting))
+            {
+                await ConnectAndSubscribeAsync();
+            }
         }
     }
 
@@ -213,6 +228,7 @@
 
             await client.ConnectAsync(CancellationToken.None);
             isConnected = true;
+            connectedServerId = ServerId;
 
             try
             {
@@ -346,6 +362,7 @@
             {
                 client = null;
                 isConnected = false;
+                connectedServerId = null;
             }
         }
     }

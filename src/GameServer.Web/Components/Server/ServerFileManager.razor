@@ -10,6 +10,7 @@
 @inject IOperationDialogService OperationDialog
 @inject IJSRuntime JSRuntime
 @inject GameServer.Web.Services.IUserTimeZoneService TimeZoneService
+@inject ILogger<ServerFileManager> Logger
 @implements IAsyncDisposable
 
 <div class="file-manager-container" @ref="containerRef">
@@ -90,9 +91,30 @@
                     <RadzenButton Icon="refresh"
                                   ButtonStyle="ButtonStyle.Light"
                                   Size="ButtonSize.Small"
-                                  Click="@LoadFilesAsync"
+                                  Click="@RefreshCurrentDirectoryAsync"
                                   Disabled="@isLoading"
                                   title="Refresh files" />
+                </div>
+
+                <div class="d-flex align-items-center gap-2">
+                    <RadzenTextBox Placeholder="Search current directory..."
+                                   Style="width: 240px;"
+                                   @bind-Value="pendingSearch" />
+                    <RadzenButton Icon="search"
+                                  Text="Apply"
+                                  ButtonStyle="ButtonStyle.Light"
+                                  Size="ButtonSize.Small"
+                                  Click="@ApplySearchAsync"
+                                  Disabled="@isLoading" />
+                    @if (!string.IsNullOrWhiteSpace(appliedSearch))
+                    {
+                        <RadzenButton Icon="close"
+                                      Text="Clear"
+                                      ButtonStyle="ButtonStyle.Light"
+                                      Size="ButtonSize.Small"
+                                      Click="@ClearSearchAsync"
+                                      Disabled="@isLoading" />
+                    }
                 </div>
             </div>
 
@@ -152,11 +174,38 @@
         }
         else
         {
+            <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                <div class="text-muted small">
+                    Showing @files.Count of @totalFileCount item(s)
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <span class="text-muted small">Page Size:</span>
+                    <RadzenDropDown TValue="int"
+                                    Data="@pageSizeOptions"
+                                    @bind-Value="pageSize"
+                                    Style="width: 95px;"
+                                    Change="@OnPageSizeChangedAsync"
+                                    Disabled="@isLoading" />
+                    <RadzenButton Icon="navigate_before"
+                                  ButtonStyle="ButtonStyle.Light"
+                                  Size="ButtonSize.Small"
+                                  Disabled="@(isLoading || currentPage <= 1)"
+                                  Click="@LoadPreviousPageAsync"
+                                  title="Previous page" />
+                    <span class="small">Page @currentPage of @TotalPages</span>
+                    <RadzenButton Icon="navigate_next"
+                                  ButtonStyle="ButtonStyle.Light"
+                                  Size="ButtonSize.Small"
+                                  Disabled="@(isLoading || currentPage >= TotalPages)"
+                                  Click="@LoadNextPageAsync"
+                                  title="Next page" />
+                </div>
+            </div>
+
             <RadzenDataGrid Data="@files"
                             TItem="FileItem"
                             AllowSorting="true"
-                            AllowFiltering="true"
-                            FilterMode="FilterMode.Simple"
+                            AllowFiltering="false"
                             class="border rounded">
                 <Columns>
                     <RadzenDataGridColumn TItem="FileItem" Title="Name" SortProperty="Name" FilterProperty="Name">
@@ -226,10 +275,23 @@
 @code {
     [Parameter] public string? ServerId { get; set; }
     [Parameter] public IReadOnlyList<GameServerResolvedVolume>? Volumes { get; set; }
+    [Parameter] public bool IsActive { get; set; } = true;
 
     private string? selectedVolumePath;
     private string currentSubPath = string.Empty;
     private List<FileItem> files = [];
+    private int currentPage = 1;
+    private int pageSize = 250;
+    private int totalFileCount;
+    private string pendingSearch = string.Empty;
+    private string? appliedSearch;
+    private static readonly IReadOnlyList<int> pageSizeOptions = [100, 250, 500, 1000];
+    private static readonly TimeSpan listingCacheTtl = TimeSpan.FromSeconds(30);
+    private readonly Dictionary<string, (PagedFileList Data, DateTimeOffset ExpiresAt)> listingCache = new(StringComparer.Ordinal);
+    private long listingCacheHits;
+    private long listingCacheMisses;
+    private long listingCacheWrites;
+    private long listingCacheInvalidations;
     private bool isLoading;
     private string? loadError;
 
@@ -249,6 +311,106 @@
 
     private string CurrentVolumeInfo =>
         Volumes?.FirstOrDefault(v => v.ContainerPath == selectedVolumePath)?.Usage ?? "Volume";
+
+    private int TotalPages => Math.Max(1, (int)Math.Ceiling(totalFileCount / (double)pageSize));
+
+    private string BuildListingCacheKey(int page)
+    {
+        return string.Join('|',
+            (ServerId ?? string.Empty).Trim(),
+            (selectedVolumePath ?? string.Empty).Trim(),
+            currentSubPath.Trim(),
+            page.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            pageSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private bool TryGetListingCache(string key, out PagedFileList cached)
+    {
+        if (listingCache.TryGetValue(key, out var item) && item.ExpiresAt > DateTimeOffset.UtcNow)
+        {
+            cached = item.Data;
+            RecordClientCacheTelemetry(isHit: true);
+            return true;
+        }
+
+        listingCache.Remove(key);
+        cached = new PagedFileList();
+        RecordClientCacheTelemetry(isHit: false);
+        return false;
+    }
+
+    private void SetListingCache(string key, PagedFileList data)
+    {
+        listingCache[key] = (data, DateTimeOffset.UtcNow.Add(listingCacheTtl));
+        Interlocked.Increment(ref listingCacheWrites);
+    }
+
+    private string BuildListingCachePrefixForCurrentVolume()
+    {
+        return string.Join('|',
+            (ServerId ?? string.Empty).Trim(),
+            (selectedVolumePath ?? string.Empty).Trim()) + "|";
+    }
+
+    private void InvalidateListingCacheByPrefix(string prefix)
+    {
+        var keys = listingCache.Keys
+            .Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+            .ToList();
+
+        foreach (var key in keys)
+        {
+            listingCache.Remove(key);
+        }
+
+        if (keys.Count > 0)
+        {
+            Interlocked.Add(ref listingCacheInvalidations, keys.Count);
+            Logger.LogInformation("Client file list cache invalidated {Count} entry(ies) for prefix {Prefix}", keys.Count, prefix);
+        }
+    }
+
+    private void RecordClientCacheTelemetry(bool isHit)
+    {
+        if (isHit)
+        {
+            Interlocked.Increment(ref listingCacheHits);
+        }
+        else
+        {
+            Interlocked.Increment(ref listingCacheMisses);
+        }
+
+        var hits = Volatile.Read(ref listingCacheHits);
+        var misses = Volatile.Read(ref listingCacheMisses);
+        var total = hits + misses;
+        if (total > 0 && total % 20 == 0)
+        {
+            var writes = Volatile.Read(ref listingCacheWrites);
+            var invalidations = Volatile.Read(ref listingCacheInvalidations);
+            var hitRate = (hits * 100.0) / total;
+            Logger.LogInformation(
+                "Client file list cache stats -> hit-rate {HitRate:F1}% ({Hits}/{Total}), writes {Writes}, invalidations {Invalidations}, active entries {Entries}",
+                hitRate,
+                hits,
+                total,
+                writes,
+                invalidations,
+                listingCache.Count);
+        }
+    }
+
+    private void InvalidateListingCacheForCurrentVolume()
+    {
+        var prefix = BuildListingCachePrefixForCurrentVolume();
+        InvalidateListingCacheByPrefix(prefix);
+    }
+
+    private async Task RefreshCurrentDirectoryAsync()
+    {
+        InvalidateListingCacheForCurrentVolume();
+        await LoadFilesAsync(currentPage);
+    }
 
     private sealed record Crumb(string Name, string Path, bool IsLast);
 
@@ -272,11 +434,17 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        if (!IsActive)
+        {
+            return;
+        }
+
         if (Volumes?.Any() == true && string.IsNullOrEmpty(selectedVolumePath))
         {
             selectedVolumePath = Volumes.First().ContainerPath;
             currentSubPath = string.Empty;
-            await LoadFilesAsync();
+            currentPage = 1;
+            await LoadFilesAsync(currentPage);
         }
     }
 
@@ -419,10 +587,11 @@
     {
         selectedVolumePath = newVolume;
         currentSubPath = string.Empty;
-        await LoadFilesAsync();
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
     }
 
-    private async Task LoadFilesAsync()
+    private async Task LoadFilesAsync(int requestedPage = 1)
     {
         if (string.IsNullOrWhiteSpace(ServerId) || string.IsNullOrWhiteSpace(selectedVolumePath))
         {
@@ -433,13 +602,31 @@
         {
             isLoading = true;
             loadError = null;
-            var result = await FilesApi.ListFilesAsync(ServerId, selectedVolumePath, currentSubPath);
-            files = [.. result];
+            currentPage = Math.Max(1, requestedPage);
+
+            var isListingOnly = string.IsNullOrWhiteSpace(appliedSearch);
+            var cacheKey = BuildListingCacheKey(currentPage);
+            if (isListingOnly && TryGetListingCache(cacheKey, out var cached))
+            {
+                files = [.. cached.Items];
+                totalFileCount = cached.TotalCount;
+                return;
+            }
+
+            var result = await FilesApi.ListFilesAsync(ServerId, selectedVolumePath, currentSubPath, currentPage, pageSize, appliedSearch);
+            files = [.. result.Items];
+            totalFileCount = result.TotalCount;
+
+            if (isListingOnly)
+            {
+                SetListingCache(cacheKey, result);
+            }
         }
         catch (Exception ex)
         {
             loadError = ex.Message;
             files = [];
+            totalFileCount = 0;
         }
         finally
         {
@@ -447,16 +634,55 @@
         }
     }
 
+    private async Task ApplySearchAsync()
+    {
+        appliedSearch = string.IsNullOrWhiteSpace(pendingSearch) ? null : pendingSearch.Trim();
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
+    }
+
+    private async Task ClearSearchAsync()
+    {
+        pendingSearch = string.Empty;
+        appliedSearch = null;
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
+    }
+
+    private async Task OnPageSizeChangedAsync(object _)
+    {
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
+    }
+
+    private async Task LoadPreviousPageAsync()
+    {
+        if (currentPage > 1)
+        {
+            await LoadFilesAsync(currentPage - 1);
+        }
+    }
+
+    private async Task LoadNextPageAsync()
+    {
+        if (currentPage < TotalPages)
+        {
+            await LoadFilesAsync(currentPage + 1);
+        }
+    }
+
     private async Task NavigateToDirectory(FileItem dir)
     {
         currentSubPath = dir.Path.TrimStart('/');
-        await LoadFilesAsync();
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
     }
 
     private async Task NavigateToPath(string path)
     {
         currentSubPath = path.TrimStart('/');
-        await LoadFilesAsync();
+        currentPage = 1;
+        await LoadFilesAsync(currentPage);
     }
 
     private async Task DownloadFileAsync(FileItem file)
@@ -505,7 +731,8 @@
 
         if (result is true)
         {
-            await LoadFilesAsync();
+            InvalidateListingCacheForCurrentVolume();
+            await LoadFilesAsync(currentPage);
         }
     }
 
@@ -530,7 +757,8 @@
 
             if (res.Success)
             {
-                await LoadFilesAsync();
+                InvalidateListingCacheForCurrentVolume();
+                await LoadFilesAsync(currentPage);
             }
         }
     }
@@ -565,7 +793,8 @@
 
             if (res.Success)
             {
-                await LoadFilesAsync();
+                InvalidateListingCacheForCurrentVolume();
+                await LoadFilesAsync(currentPage);
             }
         }
     }
@@ -628,7 +857,7 @@
             </div>
         , new DialogOptions { Width = "500px" });
 
-        await LoadFilesAsync();
+        await LoadFilesAsync(currentPage);
     }
 
     private async Task ShowBackupDialogAsync(FileItem? item)

@@ -47,10 +47,17 @@ public class ServerFileManagerTests : BunitContext
             new() { ContainerPath = "/data", Usage = "Game Data", VolumeName = "vol-data" }
         };
 
-        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<CancellationToken>()))
-            .ReturnsAsync([
-                new FileItem { Name = "server.properties", Path = "server.properties", Size = 512, IsDirectory = false, LastModified = DateTime.UtcNow }
-            ]);
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList
+            {
+                Items =
+                [
+                    new FileItem { Name = "server.properties", Path = "server.properties", Size = 512, IsDirectory = false, LastModified = DateTime.UtcNow }
+                ],
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 250
+            });
 
         var cut = Render<ServerFileManager>(parameters => parameters
             .Add(p => p.ServerId, "srv-1")
@@ -71,15 +78,29 @@ public class ServerFileManagerTests : BunitContext
             new() { ContainerPath = "/data", Usage = "Game Data", VolumeName = "vol-data" }
         };
 
-        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<CancellationToken>()))
-            .ReturnsAsync([
-                new FileItem { Name = "plugins", Path = "plugins", IsDirectory = true, LastModified = DateTime.UtcNow }
-            ]);
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList
+            {
+                Items =
+                [
+                    new FileItem { Name = "plugins", Path = "plugins", IsDirectory = true, LastModified = DateTime.UtcNow }
+                ],
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 250
+            });
 
-        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "plugins", It.IsAny<CancellationToken>()))
-            .ReturnsAsync([
-                new FileItem { Name = "mod.jar", Path = "plugins/mod.jar", IsDirectory = false, Size = 1024, LastModified = DateTime.UtcNow }
-            ]);
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "plugins", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList
+            {
+                Items =
+                [
+                    new FileItem { Name = "mod.jar", Path = "plugins/mod.jar", IsDirectory = false, Size = 1024, LastModified = DateTime.UtcNow }
+                ],
+                TotalCount = 1,
+                Page = 1,
+                PageSize = 250
+            });
 
         var cut = Render<ServerFileManager>(parameters => parameters
             .Add(p => p.ServerId, "srv-1")
@@ -97,7 +118,7 @@ public class ServerFileManagerTests : BunitContext
         {
             Assert.Contains("mod.jar", cut.Markup);
             Assert.Contains("plugins", cut.Markup);
-            _filesApiMock.Verify(api => api.ListFilesAsync("srv-1", "/data", "plugins", It.IsAny<CancellationToken>()), Times.Once);
+            _filesApiMock.Verify(api => api.ListFilesAsync("srv-1", "/data", "plugins", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
         });
     }
 }

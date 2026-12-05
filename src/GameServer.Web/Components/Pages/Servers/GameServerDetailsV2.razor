@@ -278,36 +278,6 @@
 
         <RadzenTabs @bind-SelectedIndex="SelectedTabIndex" Change="@OnTabChange">
             <Tabs>
-                <RadzenTabsItem Text="Live Monitor" Icon="speed">
-                    <div class="p-3">
-                        <LiveResourceMonitorTab ServerId="@ServerId" />
-                    </div>
-                </RadzenTabsItem>
-
-                <RadzenTabsItem Text="Resource History" Icon="show_chart">
-                    <div class="p-3">
-                        <ResourceHistoryTab ServerId="@ServerId" />
-                    </div>
-                </RadzenTabsItem>
-
-                <RadzenTabsItem Text="Logs" Icon="terminal">
-                    <div class="p-3">
-                        <ContainerConsole ServerId="@ServerId" ContainerId="@RunningContainerId" ServerStatus="@server.Status" AutoConnect="true" />
-                    </div>
-                </RadzenTabsItem>
-
-                <RadzenTabsItem Text="Terminal" Icon="code" Disabled="@(!IsTerminalAvailable)">
-                    <div class="p-3">
-                        <ContainerTerminal ServerId="@ServerId" ContainerId="@RunningContainerId" />
-                    </div>
-                </RadzenTabsItem>
-
-                <RadzenTabsItem Text="File Manager" Icon="folder">
-                    <div class="p-3">
-                        <ServerFileManager ServerId="@ServerId" Volumes="@CurrentResolvedVolumes" />
-                    </div>
-                </RadzenTabsItem>
-
                 <RadzenTabsItem Text="Settings" Icon="tune">
                     <div class="p-3">
                         <RadzenCard>
@@ -369,6 +339,57 @@
                                 </RadzenDataGrid>
                             }
                         </RadzenCard>
+                    </div>
+                </RadzenTabsItem>
+
+                <RadzenTabsItem Text="Live Monitor" Icon="speed">
+                    <div class="p-3">
+                        @if (IsTabActive(LiveMonitorTabIndex))
+                        {
+                            <LiveResourceMonitorTab ServerId="@ServerId" IsActive="@IsTabActive(LiveMonitorTabIndex)" />
+                        }
+                    </div>
+                </RadzenTabsItem>
+
+                <RadzenTabsItem Text="Resource History" Icon="show_chart">
+                    <div class="p-3">
+                        @if (IsTabActive(ResourceHistoryTabIndex))
+                        {
+                            <ResourceHistoryTab ServerId="@ServerId" IsActive="@IsTabActive(ResourceHistoryTabIndex)" />
+                        }
+                    </div>
+                </RadzenTabsItem>
+
+                <RadzenTabsItem Text="Logs" Icon="terminal">
+                    <div class="p-3">
+                        @if (IsTabActive(LogsTabIndex))
+                        {
+                            <ContainerConsole ServerId="@ServerId"
+                                              ContainerId="@RunningContainerId"
+                                              ServerStatus="@server.Status"
+                                              AutoConnect="true"
+                                              IsActive="@IsTabActive(LogsTabIndex)" />
+                        }
+                    </div>
+                </RadzenTabsItem>
+
+                <RadzenTabsItem Text="Terminal" Icon="code" Disabled="@(!IsTerminalAvailable)">
+                    <div class="p-3">
+                        @if (IsTabActive(TerminalTabIndex))
+                        {
+                            <ContainerTerminal ServerId="@ServerId" ContainerId="@RunningContainerId" />
+                        }
+                    </div>
+                </RadzenTabsItem>
+
+                <RadzenTabsItem Text="File Manager" Icon="folder">
+                    <div class="p-3">
+                        @if (IsTabActive(FileManagerTabIndex))
+                        {
+                            <ServerFileManager ServerId="@ServerId"
+                                               Volumes="@CurrentResolvedVolumes"
+                                               IsActive="@IsTabActive(FileManagerTabIndex)" />
+                        }
                     </div>
                 </RadzenTabsItem>
 
@@ -498,16 +519,27 @@
 </style>
 
 @code {
+    private const int SettingsTabIndex = 0;
+    private const int LiveMonitorTabIndex = 1;
+    private const int ResourceHistoryTabIndex = 2;
+    private const int LogsTabIndex = 3;
+    private const int TerminalTabIndex = 4;
+    private const int FileManagerTabIndex = 5;
+
     [Parameter]
     public string ServerId { get; set; } = string.Empty;
 
     [Parameter]
-    public int SelectedTabIndex { get; set; } = 0;
+    public int SelectedTabIndex { get; set; } = SettingsTabIndex;
+
+    private bool IsTabActive(int tabIndex) => SelectedTabIndex == tabIndex;
+
+    private bool ShouldPollServerDetail() => SelectedTabIndex is not (LiveMonitorTabIndex or ResourceHistoryTabIndex or LogsTabIndex or TerminalTabIndex or FileManagerTabIndex);
 
     private async Task OnTabChange(int index)
     {
         SelectedTabIndex = index;
-        if (index == 2 || index == 3)
+        if (index == LogsTabIndex || index == TerminalTabIndex)
         {
             try
             {
@@ -1070,7 +1102,7 @@
 
     private async Task PollStatusLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2.5));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(8));
         while (!ct.IsCancellationRequested)
         {
             try
@@ -1086,6 +1118,11 @@
             }
 
             if (isLoading || string.IsNullOrWhiteSpace(ServerId))
+            {
+                continue;
+            }
+
+            if (!ShouldPollServerDetail())
             {
                 continue;
             }
