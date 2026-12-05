@@ -1,5 +1,6 @@
 using GameServer.API.Data.V2;
 using GameServer.API.Repositories.V2;
+using GameServer.API.Tests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -9,6 +10,7 @@ using GameServerSettingModel = GameServer.API.Models.V2.GameServerSetting;
 
 namespace GameServer.API.Tests.Repositories.V2;
 
+[Trait("Category", "MySql")]
 public class GameServerRepositoryMySqlTests : IAsyncLifetime
 {
     private MySqlContainer? _container;
@@ -16,17 +18,22 @@ public class GameServerRepositoryMySqlTests : IAsyncLifetime
     private GameTypeRepository? _gameTypeRepository;
     private GameServerRepository? _gameServerRepository;
     private int _revisionId;
+    private string? _skipReason;
 
     public async ValueTask InitializeAsync()
     {
-        _container = new MySqlBuilder()
-            .WithImage("mysql:8.4")
-            .WithDatabase($"gameserver_servers_{Guid.NewGuid():N}")
-            .WithUsername("gameserver")
-            .WithPassword("P@ssw0rd123!")
-            .Build();
+        var (container, skipReason) = await DockerTestHelper.TryStartMySqlContainerAsync(
+            $"gameserver_servers_{Guid.NewGuid():N}",
+            "gameserver",
+            "P@ssw0rd123!");
 
-        await _container.StartAsync();
+        if (skipReason is not null || container is null)
+        {
+            _skipReason = skipReason ?? "Docker is unavailable locally.";
+            return;
+        }
+
+        _container = container;
 
         var optionsBuilder = new DbContextOptionsBuilder<MySqlGameServerV2DbContext>();
         GameServerV2DbContextFactory.ConfigureProvider(optionsBuilder, "mysql", _container.GetConnectionString());
@@ -76,6 +83,7 @@ public class GameServerRepositoryMySqlTests : IAsyncLifetime
     [Fact]
     public async Task CreateAsync_WhenUsingMySqlContainer_ShouldPersistAggregate()
     {
+        Assert.SkipWhen(_skipReason is not null, _skipReason ?? "Docker is unavailable.");
         ArgumentNullException.ThrowIfNull(_gameServerRepository);
 
         var server = new GameServerModel
@@ -103,6 +111,7 @@ public class GameServerRepositoryMySqlTests : IAsyncLifetime
     [Fact]
     public async Task DeleteAsync_WhenUsingMySqlContainerAndSoftDeleteRequested_ShouldMarkEntityDeleted()
     {
+        Assert.SkipWhen(_skipReason is not null, _skipReason ?? "Docker is unavailable.");
         ArgumentNullException.ThrowIfNull(_gameServerRepository);
 
         await _gameServerRepository.CreateAsync(new GameServerModel

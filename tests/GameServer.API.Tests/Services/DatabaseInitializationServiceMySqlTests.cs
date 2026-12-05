@@ -1,5 +1,6 @@
 using GameServer.API.Data.V2;
 using GameServer.API.Services;
+using GameServer.API.Tests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -10,22 +11,28 @@ using V2Repositories = GameServer.API.Repositories.V2;
 
 namespace GameServer.API.Tests.Services;
 
+[Trait("Category", "MySql")]
 public class DatabaseInitializationServiceMySqlTests : IAsyncLifetime
 {
     private MySqlContainer? _container;
     private MySqlGameServerV2DbContext? _context;
     private V2Repositories.GameTypeRepository? _v2Repository;
+    private string? _skipReason;
 
     public async ValueTask InitializeAsync()
     {
-        _container = new MySqlBuilder()
-            .WithImage("mysql:8.4")
-            .WithDatabase($"gameserver_init_{Guid.NewGuid():N}")
-            .WithUsername("gameserver")
-            .WithPassword("P@ssw0rd123!")
-            .Build();
+        var (container, skipReason) = await DockerTestHelper.TryStartMySqlContainerAsync(
+            $"gameserver_init_{Guid.NewGuid():N}",
+            "gameserver",
+            "P@ssw0rd123!");
 
-        await _container.StartAsync();
+        if (skipReason is not null || container is null)
+        {
+            _skipReason = skipReason ?? "Docker is unavailable locally.";
+            return;
+        }
+
+        _container = container;
 
         var optionsBuilder = new DbContextOptionsBuilder<MySqlGameServerV2DbContext>();
         GameServerV2DbContextFactory.ConfigureProvider(optionsBuilder, "mysql", _container.GetConnectionString());
@@ -50,6 +57,7 @@ public class DatabaseInitializationServiceMySqlTests : IAsyncLifetime
     [Fact]
     public async Task ExecuteAsync_WhenV2RepositoryUsesMySqlContainer_ShouldInitializeWithoutStoppingApplication()
     {
+        Assert.SkipWhen(_skipReason is not null, _skipReason ?? "Docker is unavailable.");
         ArgumentNullException.ThrowIfNull(_v2Repository);
         ArgumentNullException.ThrowIfNull(_context);
 
