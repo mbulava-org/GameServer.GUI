@@ -28,6 +28,7 @@ public sealed class GameServerValidationService
     private readonly GameServer.API.Configurations.PortAllocation portAllocation;
     private readonly INodeAgentDiscovery? nodeAgentDiscovery;
     private readonly IWindowsAgentOperations? windowsAgentOperations;
+    private readonly ISwarmPortAvailabilityService? swarmPortAvailabilityService;
 
     public GameServerValidationService(
         IGameTypeRepository gameTypeRepository,
@@ -36,7 +37,8 @@ public sealed class GameServerValidationService
         IVolumeSetupResolver volumeSetupResolver,
         IMountTypeConfigRepository mountTypeConfigRepository,
         INodeAgentDiscovery? nodeAgentDiscovery = null,
-        IWindowsAgentOperations? windowsAgentOperations = null)
+        IWindowsAgentOperations? windowsAgentOperations = null,
+        ISwarmPortAvailabilityService? swarmPortAvailabilityService = null)
     {
         this.gameTypeRepository = gameTypeRepository;
         this.serviceOperations = serviceOperations;
@@ -45,6 +47,7 @@ public sealed class GameServerValidationService
         this.portAllocation = portAllocation;
         this.nodeAgentDiscovery = nodeAgentDiscovery;
         this.windowsAgentOperations = windowsAgentOperations;
+        this.swarmPortAvailabilityService = swarmPortAvailabilityService;
     }
 
     /// <summary>
@@ -568,9 +571,13 @@ public sealed class GameServerValidationService
         ArgumentNullException.ThrowIfNull(issues);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var occupiedPorts = isWindowsGameType
-            ? await GetWindowsOccupiedPortsAsync(resolvedPorts, currentServerId, cancellationToken).ConfigureAwait(false)
-            : await GetOccupiedPortsAsync(currentServerId, cancellationToken).ConfigureAwait(false);
+        if (isWindowsGameType)
+        {
+            await ValidateWindowsResolvedPortsAsync(resolvedPorts, currentServerId, issues, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var occupiedPorts = await GetOccupiedPortsAsync(currentServerId, cancellationToken).ConfigureAwait(false);
 
         foreach (var port in resolvedPorts)
         {
@@ -590,6 +597,90 @@ public sealed class GameServerValidationService
             if (occupiedPorts.Contains(BuildPortKey(port.PublishedPort, port.Protocol)))
             {
                 issues.Add(CreateIssue("PortUnavailable", $"Published port '{port.PublishedPort}/{port.Protocol}' is already in use by another managed server.", scope));
+            }
+        }
+    }
+
+    private async Task ValidateWindowsResolvedPortsAsync(
+        IReadOnlyList<GameServerResolvedPortDto> resolvedPorts,
+        string? currentServerId,
+        List<GameServerValidationIssueDto> issues,
+        CancellationToken cancellationToken)
+    {
+        // 1. Check Docker Swarm + NLB occupied ports (restricted to available Swarm ports).
+        HashSet<string> swarmOccupiedPorts;
+        if (swarmPortAvailabilityService is not null)
+        {
+            swarmOccupiedPorts = await swarmPortAvailabilityService.GetOccupiedSwarmPortKeysAsync(currentServerId, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            try
+            {
+                swarmOccupiedPorts = await GetOccupiedPortsAsync(currentServerId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                swarmOccupiedPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        // 2. Check target ports on the Windows Agent host (UDP uses NLB port == Windows port; TCP uses target/container port).
+        var windowsHostOccupiedPorts = await GetWindowsOccupiedPortsAsync(resolvedPorts, currentServerId, cancellationToken).ConfigureAwait(false);
+
+        foreach (var port in resolvedPorts)
+        {
+            var protocol = string.Equals(port.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+            var isUdp = protocol == "udp";
+            var scope = $"ports:{port.ContainerPort}/{protocol}";
+
+            if (port.PublishedPort < portAllocation.StartPort || port.PublishedPort > portAllocation.EndPort)
+            {
+                issues.Add(CreateIssue("PortOutsideAllocationRange", $"Published port '{port.PublishedPort}/{protocol}' is outside the configured Docker Swarm allocation range ({portAllocation.StartPort}-{portAllocation.EndPort}).", scope));
+                continue;
+            }
+
+            if (portAllocation.IsPortReserved(port.PublishedPort))
+            {
+                issues.Add(CreateIssue("PortReserved", $"Published port '{port.PublishedPort}/{protocol}' is in the reserved ports range and cannot be allocated.", scope));
+                continue;
+            }
+
+            if (swarmOccupiedPorts.Contains(BuildPortKey(port.PublishedPort, protocol)))
+            {
+                issues.Add(CreateIssue("PortUnavailable", $"Published port '{port.PublishedPort}/{protocol}' is already in use on Docker Swarm or another Windows NLB route.", scope));
+            }
+
+            if (isUdp)
+            {
+                if (port.ContainerPort > 0 && port.PublishedPort > 0 && port.ContainerPort != port.PublishedPort)
+                {
+                    issues.Add(CreateIssue(
+                        "WindowsUdpPortMismatch",
+                        $"UDP port '{port.PublishedPort}/udp' on a Windows Agent server must match between the NLB and Windows host (NLB {port.PublishedPort} != Windows target {port.ContainerPort}).",
+                        scope));
+                    continue;
+                }
+
+                if (windowsHostOccupiedPorts.Contains(BuildPortKey(port.PublishedPort, "udp")))
+                {
+                    issues.Add(CreateIssue(
+                        "PortUnavailable",
+                        $"UDP port '{port.PublishedPort}/udp' is already in use on the Windows Agent host.",
+                        scope));
+                }
+            }
+            else
+            {
+                var targetWindowsPort = port.ContainerPort > 0 ? port.ContainerPort : port.PublishedPort;
+                if (windowsHostOccupiedPorts.Contains(BuildPortKey(targetWindowsPort, "tcp")))
+                {
+                    issues.Add(CreateIssue(
+                        "WindowsHostTcpPortWillRemap",
+                        $"TCP target port '{targetWindowsPort}/tcp' is currently in use on the Windows Agent host; NLB port '{port.PublishedPort}/tcp' will forward to an alternate available TCP port on the Windows Agent during deployment.",
+                        scope,
+                        isBlocking: false));
+                }
             }
         }
     }
@@ -626,13 +717,20 @@ public sealed class GameServerValidationService
             }
 
             var portsToCheck = resolvedPorts
-                .Where(p => p.PublishedPort > 0)
-                .Select(p => (p.PublishedPort, p.Protocol))
+                .Select(p =>
+                {
+                    var proto = string.Equals(p.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+                    var targetPort = proto == "udp"
+                        ? p.PublishedPort
+                        : (p.ContainerPort > 0 ? p.ContainerPort : p.PublishedPort);
+                    return (targetPort, proto);
+                })
+                .Where(x => x.targetPort > 0)
                 .Distinct()
                 .ToList();
 
             var usages = await windowsAgentOperations.CheckPortsBatchAsync(winAgent.InternalUrl, portsToCheck, cancellationToken).ConfigureAwait(false);
-            foreach (var usage in usages.Where(u => u.IsInUse))
+            foreach (var usage in (usages ?? []).Where(u => u.IsInUse))
             {
                 occupiedPorts.Add(BuildPortKey(usage.Port, usage.Protocol));
             }

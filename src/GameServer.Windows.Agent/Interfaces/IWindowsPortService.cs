@@ -13,4 +13,5 @@ public interface IWindowsPortService
     IReadOnlyList<int> GetActiveTcpPorts();
     IReadOnlyList<int> GetActiveUdpPorts();
     IReadOnlyList<HostPortUsage> CheckPortsAvailability(IEnumerable<(int Port, string Protocol)> ports);
+    int? FindAvailablePort(string protocol = "tcp", int preferredPort = 0, int startPort = 1024, int endPort = 65535);
 }

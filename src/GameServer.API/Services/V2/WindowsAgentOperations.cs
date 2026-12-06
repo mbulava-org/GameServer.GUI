@@ -165,6 +165,33 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<List<WindowsPortUsage>>(cancellationToken).ConfigureAwait(false) ?? [];
     }
 
+    public async Task<int?> AllocateLocalPortAsync(
+        string agentUrl,
+        string protocol = "tcp",
+        int preferredPort = 0,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+
+        var normalizedProtocol = string.Equals(protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+        using var client = CreateClient(agentUrl);
+        var url = $"api/ports/allocate?protocol={Uri.EscapeDataString(normalizedProtocol)}&preferredPort={preferredPort}";
+        var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogWarning("Failed to allocate local {Protocol} port on Windows agent {Url}. Status={StatusCode}", normalizedProtocol, agentUrl, response.StatusCode);
+            return null;
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<AllocatedPortDto>(cancellationToken).ConfigureAwait(false);
+        return result?.Port > 0 ? result.Port : null;
+    }
+
+    private sealed class AllocatedPortDto
+    {
+        public int Port { get; set; }
+    }
+
     private HttpClient CreateClient(string agentUrl, TimeSpan? timeout = null)
     {
         var client = httpClientFactory.CreateClient();

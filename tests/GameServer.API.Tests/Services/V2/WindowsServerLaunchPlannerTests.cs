@@ -174,6 +174,10 @@ public class WindowsServerLaunchPlannerTests
                 new WindowsPortUsage { Port = 27015, Protocol = "udp", IsInUse = true }
             ]);
 
+        var swarmPortService = new Mock<ISwarmPortAvailabilityService>();
+        swarmPortService.Setup(s => s.GetOccupiedSwarmPortKeysAsync("aska-01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
         var validator = new GameServerValidationService(
             gameTypeRepo.Object,
             serviceOps.Object,
@@ -181,7 +185,8 @@ public class WindowsServerLaunchPlannerTests
             volumeResolver.Object,
             mountRepo.Object,
             discovery.Object,
-            winOps.Object);
+            winOps.Object,
+            swarmPortService.Object);
 
         var result = await validator.ValidateAsync(new SaveGameServerRequestDto
         {
@@ -200,17 +205,213 @@ public class WindowsServerLaunchPlannerTests
         serviceOps.VerifyNoOtherCalls();
     }
 
+    [Fact]
+    public async Task DeployAsync_WithBusyWindowsTcpPort_RemapsTcpTargetAndAppliesTraefikNlbRoute()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        revision = revision with
+        {
+            Ports =
+            [
+                .. revision.Ports,
+                new GameTypePort { ContainerPort = 25575, Protocol = "tcp", AdvertisedPort = false }
+            ]
+        };
+        gameType = gameType with { Revisions = [revision] };
+        server = server with
+        {
+            Ports =
+            [
+                .. server.Ports,
+                new GameServerPortModel { ContainerPort = 25575, Protocol = "tcp", PublishedPort = 25575 }
+            ]
+        };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>())).ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        var winAgent = new NodeAgentEndpoint { NodeId = "win-node", NodeName = "WIN-01", InternalUrl = "http://192.168.1.150:5180", HostType = "windows", IsHealthy = true };
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync((NodeAgentEndpoint?)null);
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([winAgent]);
+
+        var swarmPortService = new Mock<ISwarmPortAvailabilityService>();
+        swarmPortService.Setup(s => s.CheckPortsAsync(It.IsAny<IEnumerable<SwarmPortCheckRequest>>(), "aska-01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new SwarmPortAvailabilityResult(7777, "udp", true, true, false, false, false, null),
+                new SwarmPortAvailabilityResult(27015, "udp", true, true, false, false, false, null),
+                new SwarmPortAvailabilityResult(25575, "tcp", true, true, false, false, false, null)
+            ]);
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.GetServerInfoAsync("http://192.168.1.150:5180", "aska-01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((WindowsProcessInfo?)null);
+        winOps.Setup(o => o.CheckPortsBatchAsync("http://192.168.1.150:5180", It.IsAny<IEnumerable<(int, string)>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new WindowsPortUsage { Port = 7777, Protocol = "udp", IsInUse = false },
+                new WindowsPortUsage { Port = 27015, Protocol = "udp", IsInUse = false },
+                new WindowsPortUsage { Port = 25575, Protocol = "tcp", IsInUse = true }
+            ]);
+        winOps.Setup(o => o.AllocateLocalPortAsync("http://192.168.1.150:5180", "tcp", 25576, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(25580);
+        winOps.Setup(o => o.InstallOrUpdateSteamAppAsync("http://192.168.1.150:5180", It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winOps.Setup(o => o.WriteServerFileAsync("http://192.168.1.150:5180", "aska-01", "server properties.txt", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        winOps.Setup(o => o.StartServerAsync("http://192.168.1.150:5180", It.IsAny<WindowsStartServerRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "aska-01", Status = "Running", ProcessId = 1001 });
+
+        WindowsNlbRouteSpec? appliedRoute = null;
+        var nlbService = new Mock<ITraefikWindowsNlbService>();
+        nlbService.Setup(n => n.ApplyRouteAsync(It.IsAny<WindowsNlbRouteSpec>(), It.IsAny<CancellationToken>()))
+            .Callback<WindowsNlbRouteSpec, CancellationToken>((spec, _) => appliedRoute = spec)
+            .ReturnsAsync("/etc/traefik/dynamic/windows-server-aska-01.yml");
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var deploymentService = CreateDeploymentService(
+            serverRepo.Object,
+            gameTypeRepo.Object,
+            serviceOps.Object,
+            winOps.Object,
+            discovery.Object,
+            nlbService.Object,
+            swarmPortService.Object);
+
+        await deploymentService.DeployAsync("aska-01");
+
+        Assert.NotNull(appliedRoute);
+        Assert.Equal("http://192.168.1.150:5180", appliedRoute!.AgentHost);
+        Assert.Contains(appliedRoute.Ports, p => p.Protocol == "udp" && p.NlbPort == 7777 && p.TargetPort == 7777);
+        Assert.Contains(appliedRoute.Ports, p => p.Protocol == "udp" && p.NlbPort == 27015 && p.TargetPort == 27015);
+        Assert.Contains(appliedRoute.Ports, p => p.Protocol == "tcp" && p.NlbPort == 25575 && p.TargetPort == 25580);
+    }
+
+    [Fact]
+    public async Task StopAsync_ForWindowsServer_RemovesTraefikNlbRoute()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Revisions = [revision] };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>())).ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync(
+            new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://192.168.1.150:5180", HostType = "windows", IsHealthy = true });
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        var nlbService = new Mock<ITraefikWindowsNlbService>();
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+
+        var deploymentService = CreateDeploymentService(
+            serverRepo.Object,
+            gameTypeRepo.Object,
+            serviceOps.Object,
+            winOps.Object,
+            discovery.Object,
+            nlbService.Object);
+
+        await deploymentService.StopAsync("aska-01");
+
+        nlbService.Verify(n => n.RemoveRouteAsync("aska-01", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_ForWindowsServer_BlocksUdpMismatchAndSwarmConflict_WarnsOnBusyWindowsTcp()
+    {
+        var (_, gameType, revision, _) = CreateAskaFixture();
+        revision = revision with
+        {
+            Ports =
+            [
+                new GameTypePort { ContainerPort = 7777, Protocol = "udp", AdvertisedPort = true },
+                new GameTypePort { ContainerPort = 25575, Protocol = "tcp", AdvertisedPort = false }
+            ],
+            SettingDefinitions = []
+        };
+        gameType = gameType with { Revisions = [revision] };
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var volumeResolver = new Mock<IVolumeSetupResolver>();
+        volumeResolver.Setup(v => v.ResolveForCreateAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<GameTypeVolume>>(),
+                It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>?>(),
+                It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var mountRepo = new Mock<IMountTypeConfigRepository>();
+        mountRepo.Setup(m => m.GetAllAsync()).ReturnsAsync([]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([
+            new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true }
+        ]);
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.GetServerInfoAsync("http://win-host:5180", "aska-02", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((WindowsProcessInfo?)null);
+        winOps.Setup(o => o.CheckPortsBatchAsync("http://win-host:5180", It.IsAny<IEnumerable<(int, string)>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new WindowsPortUsage { Port = 7778, Protocol = "udp", IsInUse = false },
+                new WindowsPortUsage { Port = 25575, Protocol = "tcp", IsInUse = true }
+            ]);
+
+        var swarmPortService = new Mock<ISwarmPortAvailabilityService>();
+        swarmPortService.Setup(s => s.GetOccupiedSwarmPortKeysAsync("aska-02", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        var validator = new GameServerValidationService(
+            gameTypeRepo.Object,
+            serviceOps.Object,
+            new PortAllocation { StartPort = 1024, EndPort = 65535 },
+            volumeResolver.Object,
+            mountRepo.Object,
+            discovery.Object,
+            winOps.Object,
+            swarmPortService.Object);
+
+        var result = await validator.ValidateAsync(new SaveGameServerRequestDto
+        {
+            ServerId = "aska-02",
+            Name = "ASKA Test 2",
+            GameTypeRevisionId = revision.Id,
+            ServiceName = "aska-02",
+            Ports =
+            [
+                new GameServerPortDto { ContainerPort = 7777, Protocol = "udp", PublishedPort = 7778 }, // mismatch -> blocking
+                new GameServerPortDto { ContainerPort = 25575, Protocol = "tcp", PublishedPort = 25575 } // busy on Windows -> non-blocking remap warning
+            ]
+        });
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Issues, i => i.Code == "WindowsUdpPortMismatch" && i.IsBlocking);
+        Assert.Contains(result.Issues, i => i.Code == "WindowsHostTcpPortWillRemap" && !i.IsBlocking);
+    }
+
     private static GameServerDeploymentService CreateDeploymentService(
         IGameServerRepository serverRepo,
         IGameTypeRepository gameTypeRepo,
         IServiceOperations serviceOps,
         IWindowsAgentOperations winOps,
-        INodeAgentDiscovery discovery)
+        INodeAgentDiscovery discovery,
+        ITraefikWindowsNlbService? nlbService = null,
+        ISwarmPortAvailabilityService? swarmPortService = null)
     {
         var volumeResolver = new Mock<IVolumeSetupResolver>();
         var mountFactory = new Mock<IMountTypeHandlerFactory>();
         var mountRepo = new Mock<IMountTypeConfigRepository>();
-        var validation = new GameServerValidationService(gameTypeRepo, serviceOps, new PortAllocation(), volumeResolver.Object, mountRepo.Object, discovery, winOps);
+        var validation = new GameServerValidationService(gameTypeRepo, serviceOps, new PortAllocation(), volumeResolver.Object, mountRepo.Object, discovery, winOps, swarmPortService);
         var specBuilder = new GameServerSpecBuilder(new NetworkOptions());
 
         return new GameServerDeploymentService(
@@ -224,7 +425,9 @@ public class WindowsServerLaunchPlannerTests
             NullLogger<GameServerDeploymentService>.Instance,
             resourceCollector: null,
             windowsAgentOperations: winOps,
-            nodeAgentDiscovery: discovery);
+            nodeAgentDiscovery: discovery,
+            traefikWindowsNlbService: nlbService,
+            swarmPortAvailabilityService: swarmPortService);
     }
 
     private static (GameServerModel Server, GameType GameType, GameTypeRevision Revision, Dictionary<string, string?> Settings) CreateAskaFixture()

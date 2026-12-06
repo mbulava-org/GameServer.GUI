@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 
 namespace GameServer.Windows.Agent.Services;
 
-public class AgentRegistrationService : BackgroundService
+public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
 {
     private readonly ILogger<AgentRegistrationService> _logger;
     private readonly AgentRegistrationOptions _options;
@@ -216,6 +216,50 @@ public class AgentRegistrationService : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error in Windows Agent heartbeat loop");
+        }
+    }
+
+    public async Task<IReadOnlyList<SwarmPortCheckResult>> CheckSwarmPortsAsync(
+        IEnumerable<SwarmPortCheckItem> ports,
+        string? excludeServerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ports);
+
+        var requestList = ports.ToList();
+        if (requestList.Count == 0)
+        {
+            return [];
+        }
+
+        if (_hubConnection is null || _hubConnection.State != HubConnectionState.Connected)
+        {
+            return requestList.Select(p => new SwarmPortCheckResult
+            {
+                Port = p.Port,
+                Protocol = string.Equals(p.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp",
+                IsAvailable = false,
+                Reason = "Windows Agent is not connected to Primary Service to verify Docker Swarm port availability."
+            }).ToList();
+        }
+
+        try
+        {
+            var results = await _hubConnection
+                .InvokeAsync<List<SwarmPortCheckResult>>("CheckSwarmPortsAvailability", requestList, excludeServerId, cancellationToken)
+                .ConfigureAwait(false);
+            return results ?? [];
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to query Primary Service for Docker Swarm port availability");
+            return requestList.Select(p => new SwarmPortCheckResult
+            {
+                Port = p.Port,
+                Protocol = string.Equals(p.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp",
+                IsAvailable = false,
+                Reason = $"Failed to verify Docker Swarm port availability: {ex.Message}"
+            }).ToList();
         }
     }
 

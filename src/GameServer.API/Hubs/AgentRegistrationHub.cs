@@ -13,15 +13,18 @@ namespace GameServer.API.Hubs
     {
         private readonly IAgentRegistry _agentRegistry;
         private readonly IAgentDistributedConfigurationService _agentDistributedConfigurationService;
+        private readonly ISwarmPortAvailabilityService? _swarmPortAvailabilityService;
         private readonly ILogger<AgentRegistrationHub> _logger;
 
         public AgentRegistrationHub(
             IAgentRegistry agentRegistry,
             IAgentDistributedConfigurationService agentDistributedConfigurationService,
-            ILogger<AgentRegistrationHub> logger)
+            ILogger<AgentRegistrationHub> logger,
+            ISwarmPortAvailabilityService? swarmPortAvailabilityService = null)
         {
             _agentRegistry = agentRegistry;
             _agentDistributedConfigurationService = agentDistributedConfigurationService;
+            _swarmPortAvailabilityService = swarmPortAvailabilityService;
             _logger = logger;
         }
 
@@ -45,6 +48,34 @@ namespace GameServer.API.Hubs
                 Context.ConnectionId);
 
             return Task.FromResult(snapshot);
+        }
+
+        /// <summary>
+        /// Allows a connected agent (such as a Windows Agent) to check whether requested
+        /// ports/protocols are available on the Docker Swarm cluster and NLB.
+        /// </summary>
+        public async Task<List<SwarmPortAvailabilityResult>> CheckSwarmPortsAvailability(
+            List<SwarmPortCheckRequest> ports,
+            string? excludeServerId = null)
+        {
+            if (_agentRegistry.GetAgentByConnectionId(Context.ConnectionId) is null)
+            {
+                _logger.LogWarning(
+                    "Rejected Swarm port check request from unregistered connection {ConnectionId}",
+                    Context.ConnectionId);
+                throw new HubException("Agent must register before querying Swarm port availability.");
+            }
+
+            if (_swarmPortAvailabilityService is null || ports is null || ports.Count == 0)
+            {
+                return [];
+            }
+
+            var results = await _swarmPortAvailabilityService
+                .CheckPortsAsync(ports, excludeServerId, Context.ConnectionAborted)
+                .ConfigureAwait(false);
+
+            return results.ToList();
         }
 
         /// <summary>

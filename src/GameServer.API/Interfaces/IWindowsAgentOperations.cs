@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace GameServer.API.Interfaces;
 
 /// <summary>
@@ -44,6 +46,11 @@ public interface IWindowsAgentOperations
     /// Checks batch port availability on the specified Windows Agent.
     /// </summary>
     Task<IReadOnlyList<WindowsPortUsage>> CheckPortsBatchAsync(string agentUrl, IEnumerable<(int Port, string Protocol)> ports, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Allocates an available local port on the specified Windows Agent (used for flexible TCP NLB target mapping).
+    /// </summary>
+    Task<int?> AllocateLocalPortAsync(string agentUrl, string protocol = "tcp", int preferredPort = 0, CancellationToken cancellationToken = default);
 }
 
 public sealed record WindowsStartServerRequest
@@ -122,6 +129,8 @@ public sealed record WindowsPortUsage
 {
     public int Port { get; init; }
     public string Protocol { get; init; } = "tcp";
+
+    [JsonPropertyName("inUse")]
     public bool IsInUse { get; init; }
     public string? LocalAddress { get; init; }
 }

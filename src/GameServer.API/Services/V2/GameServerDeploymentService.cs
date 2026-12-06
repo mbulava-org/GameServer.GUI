@@ -27,7 +27,9 @@ public sealed class GameServerDeploymentService(
     ILogger<GameServerDeploymentService> logger,
     IGameServerResourceCollector? resourceCollector = null,
     IWindowsAgentOperations? windowsAgentOperations = null,
-    INodeAgentDiscovery? nodeAgentDiscovery = null)
+    INodeAgentDiscovery? nodeAgentDiscovery = null,
+    ITraefikWindowsNlbService? traefikWindowsNlbService = null,
+    ISwarmPortAvailabilityService? swarmPortAvailabilityService = null)
 {
     /// <summary>
     /// Creates the Swarm service for a V2 GameServer and marks the server as deployed.
@@ -51,7 +53,9 @@ public sealed class GameServerDeploymentService(
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                var effectiveSettings = BuildSettingValues(server, gameType, revision);
+                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+                await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
+
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
 
                 if (launchPlan.SteamInstallRequest is not null)
@@ -145,7 +149,9 @@ public sealed class GameServerDeploymentService(
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                var effectiveSettings = BuildSettingValues(server, gameType, revision);
+                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+                await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
+
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
 
                 await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
@@ -227,6 +233,11 @@ public sealed class GameServerDeploymentService(
                 await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
+            if (traefikWindowsNlbService is not null)
+            {
+                await traefikWindowsNlbService.RemoveRouteAsync(serverId, cancellationToken).ConfigureAwait(false);
+            }
+
             server = server with { Status = "Stopped" };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
             logger.LogInformation("Stopped Windows V2 GameServer {ServerId}", serverId);
@@ -276,18 +287,13 @@ public sealed class GameServerDeploymentService(
             {
                 if (gameType is not null && revision is not null)
                 {
-                    var effectiveSettings = BuildSettingValues(server, gameType, revision);
+                    await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+                    await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
+
                     var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
-                    if (launchPlan.GeneratedConfigFiles.Count > 0)
-                    {
-                        await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
-                        await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
-                        await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
-                    }
+                    await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
+                    await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -372,6 +378,11 @@ public sealed class GameServerDeploymentService(
                     cancellationToken).ConfigureAwait(false);
             }
 
+            if (traefikWindowsNlbService is not null)
+            {
+                await traefikWindowsNlbService.RemoveRouteAsync(serverId, cancellationToken).ConfigureAwait(false);
+            }
+
             logger.LogInformation("Stopped Windows V2 GameServer {ServerId} during removal", serverId);
             return;
         }
@@ -430,10 +441,12 @@ public sealed class GameServerDeploymentService(
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                var effectiveSettings = BuildSettingValues(server, gameType, revision);
-                var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
-
                 await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+                await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
+
+                var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
 
                 if (launchPlan.SteamInstallRequest is not null)
                 {
@@ -875,6 +888,195 @@ public sealed class GameServerDeploymentService(
             }
 
             logger.LogInformation("Wrote Windows server configuration file '{SubPath}' for server {ServerId}", file.SubPath, serverId);
+        }
+    }
+
+    private async Task ConfigureWindowsNlbForwardingAsync(
+        GameServerModel server,
+        GameType gameType,
+        GameTypeRevision revision,
+        Models.NodeAgentEndpoint winAgent,
+        Dictionary<string, string?> effectiveSettings,
+        CancellationToken cancellationToken)
+    {
+        var desiredPorts = BuildDesiredWindowsPorts(server, revision, effectiveSettings);
+        if (desiredPorts.Count == 0)
+        {
+            return;
+        }
+
+        // 1. Validate all NLB (Swarm-exposed) ports are available on Docker Swarm.
+        if (swarmPortAvailabilityService is not null)
+        {
+            var swarmChecks = desiredPorts
+                .Select(p => new SwarmPortCheckRequest(p.NlbPort, p.Protocol))
+                .ToList();
+            var swarmResults = await swarmPortAvailabilityService
+                .CheckPortsAsync(swarmChecks, server.ServerId, cancellationToken)
+                .ConfigureAwait(false);
+
+            var unavailableOnSwarm = swarmResults.FirstOrDefault(r => !r.IsAvailable);
+            if (unavailableOnSwarm is not null)
+            {
+                throw new InvalidOperationException(
+                    unavailableOnSwarm.Reason ?? $"Port {unavailableOnSwarm.Port}/{unavailableOnSwarm.Protocol} is not available on Docker Swarm.");
+            }
+        }
+
+        // 2. Check target ports on the Windows Agent (skip if this exact server is already running there).
+        var runningInfo = windowsAgentOperations is not null
+            ? await windowsAgentOperations.GetServerInfoAsync(winAgent.InternalUrl, server.ServerId, cancellationToken).ConfigureAwait(false)
+            : null;
+        var isAlreadyRunning = runningInfo is not null && string.Equals(runningInfo.Status, "Running", StringComparison.OrdinalIgnoreCase);
+
+        var occupiedOnWindows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!isAlreadyRunning && windowsAgentOperations is not null)
+        {
+            var hostChecks = desiredPorts.Select(p => (p.TargetPort, p.Protocol)).Distinct().ToList();
+            var hostUsages = await windowsAgentOperations
+                .CheckPortsBatchAsync(winAgent.InternalUrl, hostChecks, cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var usage in (hostUsages ?? []).Where(u => u.IsInUse))
+            {
+                occupiedOnWindows.Add($"{usage.Port}/{usage.Protocol.ToLowerInvariant()}");
+            }
+        }
+
+        var forwards = new List<WindowsNlbPortForward>(desiredPorts.Count);
+        var allocatedLocalTcpPorts = new HashSet<int>();
+
+        foreach (var port in desiredPorts)
+        {
+            var isUdp = string.Equals(port.Protocol, "udp", StringComparison.OrdinalIgnoreCase);
+            if (isUdp)
+            {
+                if (port.NlbPort != port.TargetPort)
+                {
+                    throw new InvalidOperationException(
+                        $"UDP port {port.NlbPort}/udp on Windows server '{server.ServerId}' must use the same port on both the NLB and Windows Agent (target was {port.TargetPort}).");
+                }
+
+                if (occupiedOnWindows.Contains($"{port.TargetPort}/udp"))
+                {
+                    throw new InvalidOperationException(
+                        $"UDP port {port.TargetPort}/udp is already in use on Windows Agent '{winAgent.NodeName}'.");
+                }
+
+                forwards.Add(new WindowsNlbPortForward(port.NlbPort, port.TargetPort, "udp"));
+            }
+            else
+            {
+                var targetTcpPort = port.TargetPort;
+                if (occupiedOnWindows.Contains($"{targetTcpPort}/tcp") || allocatedLocalTcpPorts.Contains(targetTcpPort))
+                {
+                    var remapped = windowsAgentOperations is not null
+                        ? await windowsAgentOperations.AllocateLocalPortAsync(winAgent.InternalUrl, "tcp", targetTcpPort + 1, cancellationToken).ConfigureAwait(false)
+                        : null;
+
+                    if (!remapped.HasValue || allocatedLocalTcpPorts.Contains(remapped.Value))
+                    {
+                        throw new InvalidOperationException(
+                            $"TCP port {targetTcpPort}/tcp is in use on Windows Agent '{winAgent.NodeName}' and no alternate local TCP port could be allocated.");
+                    }
+
+                    logger.LogInformation(
+                        "Remapped Windows Agent TCP target port for server {ServerId}: NLB {NlbPort}/tcp -> Windows {TargetPort}/tcp (requested {RequestedPort}/tcp was busy)",
+                        server.ServerId, port.NlbPort, remapped.Value, targetTcpPort);
+
+                    UpdateMappedSettingForTcpPort(revision, effectiveSettings, port.OriginalContainerPort, remapped.Value);
+                    targetTcpPort = remapped.Value;
+                }
+
+                allocatedLocalTcpPorts.Add(targetTcpPort);
+                forwards.Add(new WindowsNlbPortForward(port.NlbPort, targetTcpPort, "tcp"));
+            }
+        }
+
+        if (traefikWindowsNlbService is not null)
+        {
+            var routeSpec = new WindowsNlbRouteSpec(
+                ServerId: server.ServerId,
+                ServiceName: string.IsNullOrWhiteSpace(server.ServiceName) ? $"{gameType.Key}-{server.ServerId}" : server.ServiceName,
+                AgentHost: winAgent.InternalUrl,
+                Ports: forwards);
+
+            await traefikWindowsNlbService.ApplyRouteAsync(routeSpec, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed record DesiredWindowsPort(int OriginalContainerPort, int NlbPort, int TargetPort, string Protocol);
+
+    private static List<DesiredWindowsPort> BuildDesiredWindowsPorts(
+        GameServerModel server,
+        GameTypeRevision revision,
+        IReadOnlyDictionary<string, string?> effectiveSettings)
+    {
+        var desired = new List<DesiredWindowsPort>();
+
+        if (server.Ports is { Count: > 0 })
+        {
+            foreach (var p in server.Ports)
+            {
+                var proto = string.Equals(p.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+                var nlbPort = p.PublishedPort > 0 ? p.PublishedPort : p.ContainerPort;
+                var targetPort = proto == "udp"
+                    ? (p.ContainerPort > 0 ? p.ContainerPort : nlbPort)
+                    : (p.ContainerPort > 0 ? p.ContainerPort : nlbPort);
+
+                if (nlbPort > 0)
+                {
+                    desired.Add(new DesiredWindowsPort(p.ContainerPort > 0 ? p.ContainerPort : nlbPort, nlbPort, targetPort, proto));
+                }
+            }
+        }
+        else
+        {
+            foreach (var revPort in revision.Ports.OrderBy(p => p.DisplayOrder))
+            {
+                var proto = string.Equals(revPort.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
+                var resolvedPort = revPort.ContainerPort;
+
+                // Honor port-mapped setting overrides when server.Ports is empty
+                var mappedSetting = revision.SettingDefinitions.FirstOrDefault(def =>
+                    def.Metadata?.PortMappings?.Any(pm =>
+                        pm.TargetContainerPort == revPort.ContainerPort &&
+                        string.Equals(pm.TargetProtocol, proto, StringComparison.OrdinalIgnoreCase)) == true);
+
+                if (mappedSetting is not null &&
+                    effectiveSettings.TryGetValue(mappedSetting.SettingKey, out var rawVal) &&
+                    int.TryParse(rawVal, out var settingPort) &&
+                    settingPort > 0)
+                {
+                    resolvedPort = settingPort;
+                }
+
+                if (resolvedPort > 0)
+                {
+                    desired.Add(new DesiredWindowsPort(revPort.ContainerPort, resolvedPort, resolvedPort, proto));
+                }
+            }
+        }
+
+        return desired;
+    }
+
+    private static void UpdateMappedSettingForTcpPort(
+        GameTypeRevision revision,
+        Dictionary<string, string?> effectiveSettings,
+        int originalContainerPort,
+        int newTargetTcpPort)
+    {
+        foreach (var def in revision.SettingDefinitions)
+        {
+            var matchesMapping = def.Metadata?.PortMappings?.Any(pm =>
+                pm.TargetContainerPort == originalContainerPort &&
+                string.Equals(pm.TargetProtocol, "tcp", StringComparison.OrdinalIgnoreCase)) == true;
+
+            if (matchesMapping)
+            {
+                effectiveSettings[def.SettingKey] = newTargetTcpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
         }
     }
 }

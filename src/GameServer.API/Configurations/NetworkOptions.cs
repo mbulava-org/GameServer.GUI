@@ -57,5 +57,31 @@ namespace GameServer.API.Configurations
         /// Default: "plugin-rewritebody"
         /// </summary>
         public string ResponseBodyRewritePluginName { get; set; } = "plugin-rewritebody";
+
+        /// <summary>
+        /// Whether to generate Traefik dynamic file-provider TCP/UDP forwarding rules
+        /// for game servers hosted on Windows Agents.
+        /// Default: true
+        /// </summary>
+        public bool EnableWindowsNlbForwarding { get; set; } = true;
+
+        /// <summary>
+        /// Directory watched by Traefik's file provider where per-server dynamic YAML files
+        /// (e.g. <c>windows-server-{serverId}.yml</c>) are written for Windows Agent TCP/UDP forwarding.
+        /// Leave empty to disable writing dynamic files.
+        /// </summary>
+        public string? TraefikDynamicConfigDirectory { get; set; }
+
+        /// <summary>
+        /// Format string for Traefik TCP entrypoint names used by Windows Agent forwarding routers.
+        /// Supports the <c>{port}</c> placeholder. Default: <c>"tcp-{port}"</c>.
+        /// </summary>
+        public string TraefikTcpEntryPointFormat { get; set; } = "tcp-{port}";
+
+        /// <summary>
+        /// Format string for Traefik UDP entrypoint names used by Windows Agent forwarding routers.
+        /// Supports the <c>{port}</c> placeholder. Default: <c>"udp-{port}"</c>.
+        /// </summary>
+        public string TraefikUdpEntryPointFormat { get; set; } = "udp-{port}";
     }
 }

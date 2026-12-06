@@ -93,4 +93,39 @@ public sealed class WindowsPortService : IWindowsPortService
 
         return result;
     }
+
+    public int? FindAvailablePort(string protocol = "tcp", int preferredPort = 0, int startPort = 1024, int endPort = 65535)
+    {
+        var effectiveStart = Math.Clamp(startPort, 1024, 65535);
+        var effectiveEnd = Math.Clamp(endPort, effectiveStart, 65535);
+        var isTcp = string.Equals(protocol, "tcp", StringComparison.OrdinalIgnoreCase);
+        var activePorts = (isTcp ? GetActiveTcpPorts() : GetActiveUdpPorts()).ToHashSet();
+
+        if (preferredPort >= effectiveStart && preferredPort <= effectiveEnd && !activePorts.Contains(preferredPort))
+        {
+            return preferredPort;
+        }
+
+        var scanStart = preferredPort >= effectiveStart && preferredPort <= effectiveEnd
+            ? preferredPort + 1
+            : effectiveStart;
+
+        for (var port = scanStart; port <= effectiveEnd; port++)
+        {
+            if (!activePorts.Contains(port))
+            {
+                return port;
+            }
+        }
+
+        for (var port = effectiveStart; port < scanStart; port++)
+        {
+            if (!activePorts.Contains(port))
+            {
+                return port;
+            }
+        }
+
+        return null;
+    }
 }

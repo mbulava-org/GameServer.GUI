@@ -43,8 +43,10 @@ builder.Services.AddSingleton<IWindowsPortService, WindowsPortService>();
 builder.Services.AddSingleton<IWindowsResourceMonitor, WindowsResourceMonitor>();
 builder.Services.AddSingleton<IFileManagerService, FileManagerService>();
 
-// Agent registration client
-builder.Services.AddHostedService<AgentRegistrationService>();
+// Agent registration client (also exposes ISwarmPortChecker over the SignalR hub)
+builder.Services.AddSingleton<AgentRegistrationService>();
+builder.Services.AddSingleton<ISwarmPortChecker>(sp => sp.GetRequiredService<AgentRegistrationService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentRegistrationService>());
 
 // SignalR for real-time streaming
 builder.Services.AddSignalR();
