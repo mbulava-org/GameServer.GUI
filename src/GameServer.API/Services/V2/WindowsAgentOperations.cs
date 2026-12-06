@@ -141,6 +141,52 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<WindowsBepInExInstallResult>(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<WindowsBepInExInstallResult?> InstallBepInExArchiveAsync(
+        string agentUrl,
+        WindowsBepInExInstallRequest request,
+        Stream archiveStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(archiveStream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        using var client = CreateClient(agentUrl, timeout: TimeSpan.FromMinutes(5));
+        using var form = new MultipartFormDataContent();
+        if (!string.IsNullOrWhiteSpace(request.ServerId))
+        {
+            form.Add(new StringContent(request.ServerId), "serverId");
+        }
+        if (!string.IsNullOrWhiteSpace(request.InstallDirectory))
+        {
+            form.Add(new StringContent(request.InstallDirectory), "installDirectory");
+        }
+        if (!string.IsNullOrWhiteSpace(request.DownloadUrl))
+        {
+            form.Add(new StringContent(request.DownloadUrl), "sourceKey");
+        }
+        form.Add(new StringContent(request.ForceReinstall.ToString().ToLowerInvariant()), "forceReinstall");
+        form.Add(new StreamContent(archiveStream), "archive", Path.GetFileName(fileName));
+
+        var response = await client.PostAsync("api/mods/bepinex/install-archive", form, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            logger.LogWarning("Failed to upload BepInEx archive '{FileName}' for server {ServerId} to Windows agent {Url}. Status={StatusCode}, Error={Error}",
+                fileName, request.ServerId, agentUrl, response.StatusCode, error);
+            return new WindowsBepInExInstallResult
+            {
+                Success = false,
+                Enabled = request.Enabled,
+                Message = $"Windows Agent returned {(int)response.StatusCode}: {error}"
+            };
+        }
+
+        return await response.Content.ReadFromJsonAsync<WindowsBepInExInstallResult>(cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<bool> WriteServerFileAsync(
         string agentUrl,
         string serverId,

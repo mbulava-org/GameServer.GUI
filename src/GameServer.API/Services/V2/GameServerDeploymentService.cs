@@ -899,9 +899,29 @@ public sealed class GameServerDeploymentService(
         logger.LogInformation("Applying BepInEx configuration (Enabled={Enabled}) for Windows server {ServerId} on {AgentUrl}",
             request.Enabled, serverId, agentUrl);
 
-        var result = await windowsAgentOperations
-            .InstallBepInExAsync(agentUrl, request, cancellationToken)
-            .ConfigureAwait(false);
+        WindowsBepInExInstallResult? result;
+        if (request.Enabled && GameTypeAssetStore.TryParseAssetUri(request.DownloadUrl, out var assetGameTypeKey, out var assetFileName))
+        {
+            if (!GameTypeAssetStore.TryResolveAssetFile(assetGameTypeKey, assetFileName, out var assetPath))
+            {
+                throw new FileNotFoundException(
+                    $"Bundled GameType asset '{assetGameTypeKey}/{assetFileName}' was not found under 'Assets/GameTypes/{assetGameTypeKey}/{assetFileName}' in GameServer.API. Place the BepInEx archive there or set BEPINEX_DOWNLOAD_URL to an external URL or Windows local zip path.");
+            }
+
+            logger.LogInformation("Streaming bundled GameType asset '{AssetPath}' for Windows server {ServerId} to {AgentUrl}",
+                assetPath, serverId, agentUrl);
+
+            await using var assetStream = File.OpenRead(assetPath);
+            result = await windowsAgentOperations
+                .InstallBepInExArchiveAsync(agentUrl, request, assetStream, assetFileName, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            result = await windowsAgentOperations
+                .InstallBepInExAsync(agentUrl, request, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (result is null || !result.Success)
         {

@@ -44,6 +44,17 @@ public interface IWindowsAgentOperations
         => Task.FromResult<WindowsBepInExInstallResult?>(null);
 
     /// <summary>
+    /// Uploads a bundled BepInEx .zip archive stream directly from GameServer.API to the Windows Agent.
+    /// </summary>
+    Task<WindowsBepInExInstallResult?> InstallBepInExArchiveAsync(
+        string agentUrl,
+        WindowsBepInExInstallRequest request,
+        Stream archiveStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<WindowsBepInExInstallResult?>(null);
+
+    /// <summary>
     /// Writes or overwrites a text file inside a server's managed directory on the specified Windows Agent.
     /// </summary>
     Task<bool> WriteServerFileAsync(string agentUrl, string serverId, string subPath, string content, CancellationToken cancellationToken = default);

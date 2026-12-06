@@ -25,7 +25,7 @@ public static class WindowsServerLaunchPlanner
     public const string AskaWindowGameTypeKey = "aska-window";
     public const string AskaPropertiesFileName = "server properties.txt";
     public const string AskaDefaultRuntimeSteamAppId = "1898300";
-    public const string DefaultAskaBepInExDownloadUrl = "https://github.com/BepInEx/BepInEx/releases/download/v6.0.0-pre.2/BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip";
+    public const string DefaultAskaBepInExDownloadUrl = "/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip";
     public const string BepInExEnabledSettingKey = "BEPINEX_ENABLED";
     public const string BepInExDownloadUrlSettingKey = "BEPINEX_DOWNLOAD_URL";
     public const string BepInExForceReinstallSettingKey = "BEPINEX_FORCE_REINSTALL";

@@ -132,6 +132,64 @@ public sealed class BepInExInstallerServiceTests : IDisposable
         }));
     }
 
+    [Fact]
+    public async Task InstallFromArchiveStreamAsync_ExtractsAndCachesBySourceKey()
+    {
+        var zipBytes = CreateZipBytes(new Dictionary<string, string>
+        {
+            ["BepInExPack/winhttp.dll"] = "loader",
+            ["BepInExPack/doorstop_config.ini"] = "[General]\nenabled = false\n",
+            ["BepInExPack/BepInEx/core/BepInEx.Unity.IL2CPP.dll"] = "core"
+        });
+
+        var service = CreateService(_ => throw new InvalidOperationException("HTTP should not be called for uploaded archives"));
+        var request = new BepInExInstallRequest
+        {
+            ServerId = "aska-upload-01",
+            Enabled = true,
+            DownloadUrl = "/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip"
+        };
+
+        using var ms1 = new MemoryStream(zipBytes);
+        var first = await service.InstallFromArchiveStreamAsync(request, ms1);
+
+        using var ms2 = new MemoryStream(zipBytes);
+        var second = await service.InstallFromArchiveStreamAsync(request, ms2);
+
+        Assert.True(first.Success);
+        Assert.False(first.SkippedDownload);
+        Assert.True(second.Success);
+        Assert.True(second.SkippedDownload);
+
+        var serverDir = Path.Combine(_instancesDir, "aska-upload-01");
+        Assert.True(File.Exists(Path.Combine(serverDir, "winhttp.dll")));
+        Assert.Contains("enabled = true", await File.ReadAllTextAsync(Path.Combine(serverDir, "doorstop_config.ini")));
+    }
+
+    [Fact]
+    public async Task InstallOrConfigureAsync_LocalZipPath_InstallsWithoutHttpDownload()
+    {
+        var localZipPath = Path.Combine(_tempRoot, "aska-bepinex-local.zip");
+        await File.WriteAllBytesAsync(localZipPath, CreateZipBytes(new Dictionary<string, string>
+        {
+            ["winhttp.dll"] = "local-loader",
+            ["doorstop_config.ini"] = "[General]\nenabled = true\n",
+            ["BepInEx/core/BepInEx.Unity.IL2CPP.dll"] = "local-core"
+        }));
+
+        var service = CreateService(_ => throw new InvalidOperationException("HTTP should not be called for local zip paths"));
+        var result = await service.InstallOrConfigureAsync(new BepInExInstallRequest
+        {
+            ServerId = "aska-local-01",
+            Enabled = true,
+            DownloadUrl = localZipPath
+        });
+
+        Assert.True(result.Success);
+        Assert.True(result.Installed);
+        Assert.True(File.Exists(Path.Combine(_instancesDir, "aska-local-01", "winhttp.dll")));
+    }
+
     private BepInExInstallerService CreateService(Func<HttpRequestMessage, HttpResponseMessage> responder)
     {
         var handlerMock = new Mock<HttpMessageHandler>();

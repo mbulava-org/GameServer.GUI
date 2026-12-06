@@ -140,14 +140,14 @@
           },
           {
             "settingKey": "BEPINEX_DOWNLOAD_URL",
-            "defaultValue": "https://github.com/BepInEx/BepInEx/releases/download/v6.0.0-pre.2/BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip",
-            "description": "Direct HTTP/HTTPS download URL for the BepInEx 6 Unity IL2CPP win-x64 .zip archive (GitHub release, builds.bepinex.dev bleeding-edge zip, or Thunderstore/Nexus BepInExPack IL2CPP zip). Nested BepInExPack/ subfolders are automatically unwrapped into the server root while preserving existing BepInEx/plugins and BepInEx/config.",
+            "defaultValue": "/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip",
+            "description": "Bundled GameServer.API asset path (/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip), direct HTTP/HTTPS URL, or Windows local/UNC .zip path for the BepInEx 6 Unity IL2CPP win-x64 archive. Nested BepInExPack/ subfolders are automatically unwrapped into the server root while preserving existing BepInEx/plugins and BepInEx/config.",
             "displayOrder": 9,
             "metadata": {
               "dataType": "string",
               "category": "Modding",
               "isRequired": false,
-              "placeholder": "https://builds.bepinex.dev/projects/bepinex_be/.../BepInEx-Unity.IL2CPP-win-x64-*.zip"
+              "placeholder": "/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip"
             }
           },
           {

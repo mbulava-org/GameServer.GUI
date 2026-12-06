@@ -601,6 +601,53 @@ public class WindowsServerLaunchPlannerTests
         Assert.Contains(savedServer.Volumes, v => v.ContainerPath == "/bepinex-config" && v.Usage == "config" && v.VolumeName == @"BepInEx\config");
     }
 
+    [Fact]
+    public void GameTypeAssetStore_ParsesAndResolvesBundledAssets_AndRejectsTraversal()
+    {
+        Assert.True(GameTypeAssetStore.TryParseAssetUri("/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip", out var key, out var file));
+        Assert.Equal("aska-window", key);
+        Assert.Equal("aska-bepinex-windows.zip", file);
+
+        Assert.False(GameTypeAssetStore.TryParseAssetUri("/api/v2/gametypes/assets/aska-window/..%2Fsecret.zip", out _, out _));
+        Assert.False(GameTypeAssetStore.TryParseAssetUri("https://builds.bepinex.dev/projects/bepinex_be/738/test.zip", out _, out _));
+
+        var tempAssetsRoot = Path.Combine(Path.GetTempPath(), $"gt-assets-{Guid.NewGuid():N}");
+        try
+        {
+            var askaDir = Path.Combine(tempAssetsRoot, "aska-window");
+            Directory.CreateDirectory(askaDir);
+            var zipFile = Path.Combine(askaDir, "aska-bepinex-windows.zip");
+            File.WriteAllText(zipFile, "zip-placeholder");
+
+            Assert.True(GameTypeAssetStore.TryResolveAssetFile("aska-window", "aska-bepinex-windows.zip", out var resolved, tempAssetsRoot));
+            Assert.Equal(Path.GetFullPath(zipFile), resolved);
+
+            var listed = GameTypeAssetStore.ListAssetsForGameType("aska-window", tempAssetsRoot);
+            Assert.Equal(["aska-bepinex-windows.zip"], listed);
+        }
+        finally
+        {
+            if (Directory.Exists(tempAssetsRoot))
+            {
+                Directory.Delete(tempAssetsRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Build_ForAskaWindowWithBepInExEnabledAndBlankUrl_DefaultsToBundledApiAssetPath()
+    {
+        var (server, gameType, revision, effectiveSettings) = CreateAskaFixture();
+        gameType = gameType with { Key = WindowsServerLaunchPlanner.AskaWindowGameTypeKey };
+        effectiveSettings[WindowsServerLaunchPlanner.BepInExEnabledSettingKey] = "true";
+
+        var plan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+
+        Assert.NotNull(plan.BepInExInstallRequest);
+        Assert.True(plan.BepInExInstallRequest!.Enabled);
+        Assert.Equal("/api/v2/gametypes/assets/aska-window/aska-bepinex-windows.zip", plan.BepInExInstallRequest.DownloadUrl);
+    }
+
     private static GameServerDeploymentService CreateDeploymentService(
         IGameServerRepository serverRepo,
         IGameTypeRepository gameTypeRepo,

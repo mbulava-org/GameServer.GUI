@@ -20,6 +20,7 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<BepInExInstallerService> _logger;
     private readonly StorageOptions _storageOptions;
+    private readonly AgentRegistrationOptions _agentRegistrationOptions;
 
     public BepInExInstallerService(
         IHttpClientFactory httpClientFactory,
@@ -29,6 +30,7 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
         _httpClientFactory = httpClientFactory;
         _logger = logger;
         _storageOptions = options?.Value.Storage ?? new StorageOptions();
+        _agentRegistrationOptions = options?.Value.AgentRegistration ?? new AgentRegistrationOptions();
     }
 
     public async Task<BepInExInstallResult> InstallOrConfigureAsync(
@@ -100,22 +102,39 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
             };
         }
 
-        if (string.IsNullOrWhiteSpace(downloadUrl) ||
-            !Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri) ||
+        if (string.IsNullOrWhiteSpace(downloadUrl))
+        {
+            throw new ArgumentException("A valid DownloadUrl or local .zip path is required to install BepInEx.", nameof(request));
+        }
+
+        // Support local or UNC .zip paths on the Windows host directly
+        var expandedLocalPath = Environment.ExpandEnvironmentVariables(downloadUrl);
+        if (File.Exists(expandedLocalPath))
+        {
+            return await InstallFromLocalZipAsync(targetDir, expandedLocalPath, downloadUrl, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Resolve relative API asset URLs (e.g. /api/v2/gametypes/assets/...) against AgentRegistration.PrimaryServiceUrl
+        var effectiveUrl = downloadUrl;
+        if (effectiveUrl.StartsWith('/') && !string.IsNullOrWhiteSpace(_agentRegistrationOptions.PrimaryServiceUrl))
+        {
+            effectiveUrl = $"{_agentRegistrationOptions.PrimaryServiceUrl.TrimEnd('/')}{effectiveUrl}";
+        }
+
+        if (!Uri.TryCreate(effectiveUrl, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            throw new ArgumentException("A valid HTTP/HTTPS DownloadUrl is required to install BepInEx.", nameof(request));
+            throw new ArgumentException("A valid HTTP/HTTPS DownloadUrl or existing local .zip path is required to install BepInEx.", nameof(request));
         }
 
         var tempRoot = Path.Combine(Path.GetTempPath(), $"bepinex-install-{Guid.NewGuid():N}");
         var tempZipPath = Path.Combine(tempRoot, "bepinex.zip");
-        var stagingDir = Path.Combine(tempRoot, "extracted");
 
         try
         {
-            Directory.CreateDirectory(stagingDir);
+            Directory.CreateDirectory(tempRoot);
 
-            _logger.LogInformation("Downloading BepInEx archive from '{Url}' for '{TargetDir}'", downloadUrl, targetDir);
+            _logger.LogInformation("Downloading BepInEx archive from '{Url}' for '{TargetDir}'", effectiveUrl, targetDir);
             using var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromMinutes(5);
 
@@ -127,7 +146,88 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
                 await sourceStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
             }
 
-            ExtractZipSafely(tempZipPath, stagingDir);
+            return await InstallFromLocalZipAsync(targetDir, tempZipPath, downloadUrl, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    public async Task<BepInExInstallResult> InstallFromArchiveStreamAsync(
+        BepInExInstallRequest request,
+        Stream archiveStream,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(archiveStream);
+
+        var targetDir = ResolveTargetDirectory(request);
+        Directory.CreateDirectory(targetDir);
+
+        var doorstopPath = Path.Combine(targetDir, DoorstopConfigFileName);
+        var sourceKey = request.DownloadUrl?.Trim();
+        var markerPath = Path.Combine(targetDir, SourceMarkerFileName);
+        var installedSource = File.Exists(markerPath)
+            ? (await File.ReadAllTextAsync(markerPath, cancellationToken).ConfigureAwait(false)).Trim()
+            : null;
+
+        if (IsBepInExInstalled(targetDir) &&
+            !request.ForceReinstall &&
+            !string.IsNullOrWhiteSpace(sourceKey) &&
+            string.Equals(installedSource, sourceKey, StringComparison.OrdinalIgnoreCase))
+        {
+            EnsureBepInExUserDirectories(targetDir);
+            if (File.Exists(doorstopPath))
+            {
+                await SetDoorstopEnabledAsync(doorstopPath, enabled: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            _logger.LogInformation("BepInEx is already installed in '{TargetDir}' for source '{Source}'; skipping extraction.", targetDir, sourceKey);
+            return new BepInExInstallResult
+            {
+                Success = true,
+                Installed = true,
+                SkippedDownload = true,
+                Enabled = true,
+                InstallDirectory = targetDir,
+                Message = "BepInEx is already installed for this archive source; ensured Doorstop is enabled and plugins/config folders exist."
+            };
+        }
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"bepinex-upload-{Guid.NewGuid():N}");
+        var tempZipPath = Path.Combine(tempRoot, "bepinex.zip");
+
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            await using (var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await archiveStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await InstallFromLocalZipAsync(targetDir, tempZipPath, sourceKey ?? "uploaded-archive", cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    private async Task<BepInExInstallResult> InstallFromLocalZipAsync(
+        string targetDir,
+        string zipPath,
+        string sourceKey,
+        CancellationToken cancellationToken)
+    {
+        var stagingDir = Path.Combine(Path.GetTempPath(), $"bepinex-extract-{Guid.NewGuid():N}");
+        var doorstopPath = Path.Combine(targetDir, DoorstopConfigFileName);
+        var markerPath = Path.Combine(targetDir, SourceMarkerFileName);
+
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            ExtractZipSafely(zipPath, stagingDir);
 
             var payloadRoot = FindBepInExPayloadRoot(stagingDir);
             CopyPayloadPreservingUserData(payloadRoot, targetDir);
@@ -138,10 +238,13 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
                 await SetDoorstopEnabledAsync(doorstopPath, enabled: true, cancellationToken).ConfigureAwait(false);
             }
 
-            await File.WriteAllTextAsync(markerPath, downloadUrl, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(sourceKey))
+            {
+                await File.WriteAllTextAsync(markerPath, sourceKey, cancellationToken).ConfigureAwait(false);
+            }
 
-            _logger.LogInformation("Installed BepInEx into '{TargetDir}' from '{Url}' (payload root: '{PayloadRoot}')",
-                targetDir, downloadUrl, Path.GetRelativePath(stagingDir, payloadRoot));
+            _logger.LogInformation("Installed BepInEx into '{TargetDir}' from '{Source}' (payload root: '{PayloadRoot}')",
+                targetDir, sourceKey, Path.GetRelativePath(stagingDir, payloadRoot));
 
             return new BepInExInstallResult
             {
@@ -155,17 +258,22 @@ public sealed class BepInExInstallerService : IBepInExInstallerService
         }
         finally
         {
-            try
+            TryDeleteDirectory(stagingDir);
+        }
+    }
+
+    private void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
             {
-                if (Directory.Exists(tempRoot))
-                {
-                    Directory.Delete(tempRoot, recursive: true);
-                }
+                Directory.Delete(path, recursive: true);
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to clean up temporary BepInEx staging folder '{TempRoot}'", tempRoot);
-            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to clean up temporary BepInEx staging folder '{TempRoot}'", path);
         }
     }
 
