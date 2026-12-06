@@ -1,4 +1,6 @@
 using GameServer.Windows.Agent.Configurations;
+using Microsoft.Extensions.Configuration;
+using Serilog.Events;
 
 namespace GameServer.Windows.Agent.Tests.Configurations;
 
@@ -7,45 +9,66 @@ public sealed class AgentLoggingConfiguratorTests
     [Fact]
     public void ResolveLogDirectory_DefaultsToProgramDataSubfolder()
     {
-        var options = new FileLoggingOptions();
-        var resolved = AgentLoggingConfigurator.ResolveLogDirectory(options, @"C:\ProgramData");
+        FileLoggingOptions options = new();
+        string resolved = AgentLoggingConfigurator.ResolveLogDirectory(options, @"C:\ProgramData");
 
         Assert.Equal(Path.Combine(@"C:\ProgramData", "GameServer.Windows.Agent", "logs"), resolved);
     }
 
     [Fact]
-    public void ResolveLogDirectory_UsesExplicitOverrideWhenConfigured()
+    public void ResolveLogDirectory_UsesExplicitOverrideAndExpandsEnvVars()
     {
-        var options = new FileLoggingOptions { LogDirectory = @"D:\CustomLogs\WindowsAgent" };
-        var resolved = AgentLoggingConfigurator.ResolveLogDirectory(options, @"C:\ProgramData");
+        FileLoggingOptions options = new() { LogDirectory = @"D:\CustomLogs\WindowsAgent" };
+        string resolved = AgentLoggingConfigurator.ResolveLogDirectory(options, @"C:\ProgramData");
 
         Assert.Equal(@"D:\CustomLogs\WindowsAgent", resolved);
     }
 
     [Fact]
+    public void ResolveMinimumLevel_PrefersFileLoggingOption_ThenLoggingConfig()
+    {
+        IConfigurationRoot config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Debug"
+            })
+            .Build();
+
+        Assert.Equal(LogEventLevel.Debug, AgentLoggingConfigurator.ResolveMinimumLevel(new FileLoggingOptions(), config));
+        Assert.Equal(LogEventLevel.Warning, AgentLoggingConfigurator.ResolveMinimumLevel(new FileLoggingOptions { MinimumLevel = "Warning" }, config));
+    }
+
+    [Fact]
     public void BuildLoggerConfiguration_WritesRollingLogFileWhenEnabled()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"win-agent-logs-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(Path.GetTempPath(), $"win-agent-logs-{Guid.NewGuid():N}");
         try
         {
-            var options = new FileLoggingOptions
+            FileLoggingOptions options = new()
             {
                 Enabled = true,
                 LogDirectory = tempDir,
                 FileName = "test-agent-.log",
+                MinimumLevel = "Information",
                 FileSizeLimitBytes = 1024 * 1024,
                 RetainedFileCountLimit = 5,
                 RetainedFileTimeLimitDays = 7
             };
 
-            using var logger = AgentLoggingConfigurator
-                .BuildLoggerConfiguration(options, "1.0.0.0", out var logFilePath)
-                .CreateLogger();
+            using (var logger = AgentLoggingConfigurator
+                .BuildLoggerConfiguration(options, "1.0.0.0", out string? logFilePath)
+                .CreateLogger())
+            {
+                Assert.NotNull(logFilePath);
+                Assert.StartsWith(tempDir, logFilePath, StringComparison.OrdinalIgnoreCase);
 
-            Assert.NotNull(logFilePath);
-            Assert.StartsWith(tempDir, logFilePath, StringComparison.OrdinalIgnoreCase);
+                logger.Information("Service logging verification entry");
+            }
 
-            logger.Information("Service logging verification entry");
+            string[] createdFiles = Directory.GetFiles(tempDir, "test-agent-*.log");
+            string createdFile = Assert.Single(createdFiles);
+            string contents = File.ReadAllText(createdFile);
+            Assert.Contains("Service logging verification entry", contents);
         }
         finally
         {

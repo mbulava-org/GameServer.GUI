@@ -2,14 +2,17 @@ using Docker.DotNet.Models;
 using GameServer.API.Configurations;
 using GameServer.API.Dtos.V2;
 using GameServer.API.Interfaces;
+using GameServer.API.Models;
 using GameServer.API.Repositories.V2;
 using GameServer.API.Services.V2;
 using GameServer.API.Services.V2.MountTypeHandlers;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using GameServerModel = GameServer.API.Models.V2.GameServer;
+using GameServerPortModel = GameServer.API.Models.V2.GameServerPort;
 using GameServerSettingModel = GameServer.API.Models.V2.GameServerSetting;
 using GameTypeModel = GameServer.API.Models.V2.GameType;
+using GameTypePortMappingModel = GameServer.API.Models.V2.GameTypeSettingPortMapping;
 using GameTypePortModel = GameServer.API.Models.V2.GameTypePort;
 using GameTypeRevisionModel = GameServer.API.Models.V2.GameTypeRevision;
 using GameTypeSettingDefinitionModel = GameServer.API.Models.V2.GameTypeSettingDefinition;
@@ -535,5 +538,144 @@ public class GameServerDeploymentServiceTests
                 }
             ]
         };
+    }
+
+    [Fact]
+    public async Task StartAsync_WindowsServerWithRemappedPublishedUdpPort_UsesPublishedPortOnBothNlbAndWindowsAgent()
+    {
+        var server = new GameServerModel
+        {
+            Id = 5,
+            ServerId = "srv-aska-win",
+            Name = "ASKA Win",
+            ServiceName = "aska-window-srv",
+            GameTypeRevisionId = 17,
+            Status = "Stopped",
+            Ports =
+            [
+                new GameServerPortModel { ContainerPort = 27015, PublishedPort = 27017, Protocol = "udp" }
+            ],
+            Settings =
+            [
+                new GameServerSettingModel { SettingKey = "STEAMCMD_APP_ID", Value = "3246670" },
+                new GameServerSettingModel { SettingKey = "ASKA_STEAM_QUERY_PORT", Value = "27015" }
+            ]
+        };
+
+        var gameType = new GameTypeModel
+        {
+            Id = 2,
+            Key = "aska-window",
+            DisplayName = "ASKA Dedicated Server (Windows)",
+            Type = "windows",
+            Revisions =
+            [
+                new GameTypeRevisionModel
+                {
+                    Id = 17,
+                    VersionTag = "latest",
+                    ImageReference = "AskaServer.exe",
+                    Ports =
+                    [
+                        new GameTypePortModel { ContainerPort = 27015, Protocol = "udp" }
+                    ],
+                    SettingDefinitions =
+                    [
+                        new GameTypeSettingDefinitionModel
+                        {
+                            SettingKey = "ASKA_STEAM_QUERY_PORT",
+                            DefaultValue = "27015",
+                            Metadata = new GameTypeSettingMetadataModel
+                            {
+                                DataType = "number",
+                                PortMappings =
+                                [
+                                    new GameTypePortMappingModel { TargetContainerPort = 27015, TargetProtocol = "udp" }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("srv-aska-win")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>())).ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var winAgent = new NodeAgentEndpoint
+        {
+            NodeId = "win-1",
+            NodeName = "DEV-WIN-GAMES01",
+            HostType = "windows",
+            InternalUrl = "http://192.168.54.130:5180",
+            IsHealthy = true,
+            LastHeartbeat = DateTime.UtcNow
+        };
+
+        var nodeDiscovery = new Mock<INodeAgentDiscovery>();
+        nodeDiscovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([winAgent]);
+
+        var winAgentOps = new Mock<IWindowsAgentOperations>();
+        winAgentOps.Setup(w => w.GetServerInfoAsync(winAgent.InternalUrl, "srv-aska-win", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((WindowsProcessInfo?)null);
+        winAgentOps.Setup(w => w.CheckPortsBatchAsync(winAgent.InternalUrl, It.IsAny<IEnumerable<(int Port, string Protocol)>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new WindowsPortUsage { Port = 27017, Protocol = "udp", IsInUse = false }]);
+        winAgentOps.Setup(w => w.InstallOrUpdateSteamAppAsync(winAgent.InternalUrl, It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winAgentOps.Setup(w => w.StartServerAsync(winAgent.InternalUrl, It.IsAny<WindowsStartServerRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "srv-aska-win", Status = "Running" });
+
+        WindowsNlbRouteSpec? capturedRoute = null;
+        var nlbService = new Mock<ITraefikWindowsNlbService>();
+        nlbService.Setup(n => n.ApplyRouteAsync(It.IsAny<WindowsNlbRouteSpec>(), It.IsAny<CancellationToken>()))
+            .Callback<WindowsNlbRouteSpec, CancellationToken>((spec, _) => capturedRoute = spec)
+            .ReturnsAsync("/etc/traefik/dynamic/windows-srv-aska-win.yml");
+
+        var swarmPortService = new Mock<ISwarmPortAvailabilityService>();
+        swarmPortService.Setup(s => s.CheckPortsAsync(It.IsAny<IEnumerable<SwarmPortCheckRequest>>(), "srv-aska-win", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new SwarmPortAvailabilityResult(27017, "udp", true, true, false, false, false, null)]);
+
+        var mountTypeConfigRepo = Mock.Of<IMountTypeConfigRepository>();
+        var volumeResolver = new VolumeSetupResolver(mountTypeConfigRepo, Mock.Of<IMountTypeHandlerFactory>(), NullLogger<VolumeSetupResolver>.Instance);
+        var validationService = new GameServerValidationService(
+            gameTypeRepo.Object,
+            Mock.Of<IServiceOperations>(),
+            new PortAllocation { StartPort = 2000, EndPort = 65535 },
+            volumeResolver,
+            mountTypeConfigRepo);
+
+        var deploymentService = new GameServerDeploymentService(
+            serverRepo.Object,
+            gameTypeRepo.Object,
+            volumeResolver,
+            Mock.Of<IMountTypeHandlerFactory>(),
+            Mock.Of<IServiceOperations>(),
+            validationService,
+            new GameServerSpecBuilder(new NetworkOptions()),
+            NullLogger<GameServerDeploymentService>.Instance,
+            resourceCollector: null,
+            windowsAgentOperations: winAgentOps.Object,
+            nodeAgentDiscovery: nodeDiscovery.Object,
+            traefikWindowsNlbService: nlbService.Object,
+            swarmPortAvailabilityService: swarmPortService.Object);
+
+        await deploymentService.StartAsync("srv-aska-win");
+
+        Assert.NotNull(capturedRoute);
+        var forward = Assert.Single(capturedRoute!.Ports);
+        Assert.Equal(27017, forward.NlbPort);
+        Assert.Equal(27017, forward.TargetPort);
+        Assert.Equal("udp", forward.Protocol);
+
+        winAgentOps.Verify(
+            w => w.CheckPortsBatchAsync(
+                winAgent.InternalUrl,
+                It.Is<IEnumerable<(int Port, string Protocol)>>(ports => ports.Any(p => p.Port == 27017 && p.Protocol == "udp")),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 }

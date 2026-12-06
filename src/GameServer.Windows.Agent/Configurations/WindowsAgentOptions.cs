@@ -64,6 +64,7 @@ public class FileLoggingOptions
     public bool Enabled { get; set; } = true;
     public string? LogDirectory { get; set; }
     public string FileName { get; set; } = "windows-agent-.log";
+    public string? MinimumLevel { get; set; }
     public long FileSizeLimitBytes { get; set; } = 10 * 1024 * 1024;
     public int RetainedFileCountLimit { get; set; } = 30;
     public int RetainedFileTimeLimitDays { get; set; } = 14;

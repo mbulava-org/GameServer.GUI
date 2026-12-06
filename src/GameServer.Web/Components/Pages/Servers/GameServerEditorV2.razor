@@ -1506,31 +1506,46 @@
         }
     }
 
+    private bool isSaving;
+
     private async Task SaveAsync()
     {
-        validationResult = await GameServerApiV2.ValidateAsync(BuildSaveRequest());
-        if (!validationResult.IsValid)
+        if (isSaving)
         {
-            NotificationService.NotifyTimed(NotificationSeverity.Warning, "Validation failed", "Resolve the blocking validation issues before saving.");
-            selectedTabIndex = 1;
             return;
         }
 
-        var saveTitle = isEditMode ? "Saving Changes..." : "Creating Server...";
-        var result = await OperationDialog.ExecuteAsync(
-            saveTitle,
-            async () =>
-            {
-                return isEditMode
-                    ? await GameServerApiV2.UpdateAsync(ServerId!, BuildSaveRequest())
-                    : await GameServerApiV2.CreateAsync(BuildSaveRequest());
-            },
-            subtitle: isEditMode ? "Updating GameServer configuration..." : "Provisioning new GameServer...",
-            errorTitle: "Save Failed");
-
-        if (result.Success && result.Data is not null)
+        isSaving = true;
+        try
         {
-            Navigation.NavigateTo($"/gameservers-v2/{Uri.EscapeDataString(result.Data.ServerId)}");
+            validationResult = await GameServerApiV2.ValidateAsync(BuildSaveRequest());
+            if (!validationResult.IsValid)
+            {
+                NotificationService.NotifyTimed(NotificationSeverity.Warning, "Validation failed", "Resolve the blocking validation issues before saving.");
+                selectedTabIndex = 1;
+                return;
+            }
+
+            var saveTitle = isEditMode ? "Saving Changes..." : "Creating Server...";
+            var result = await OperationDialog.ExecuteAsync(
+                saveTitle,
+                async () =>
+                {
+                    return isEditMode
+                        ? await GameServerApiV2.UpdateAsync(ServerId!, BuildSaveRequest())
+                        : await GameServerApiV2.CreateAsync(BuildSaveRequest());
+                },
+                subtitle: isEditMode ? "Updating GameServer configuration..." : "Provisioning new GameServer...",
+                errorTitle: "Save Failed");
+
+            if (result.Success && result.Data is not null)
+            {
+                Navigation.NavigateTo($"/gameservers-v2/{Uri.EscapeDataString(result.Data.ServerId)}");
+            }
+        }
+        finally
+        {
+            isSaving = false;
         }
     }
 

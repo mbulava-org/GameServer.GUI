@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Serilog;
 using Serilog.Events;
 
@@ -14,10 +15,10 @@ public static class AgentLoggingConfigurator
 
         if (!string.IsNullOrWhiteSpace(options.LogDirectory))
         {
-            return options.LogDirectory.Trim();
+            return Environment.ExpandEnvironmentVariables(options.LogDirectory.Trim());
         }
 
-        var programData = commonAppDataOverride
+        string? programData = commonAppDataOverride
             ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
 
         if (!string.IsNullOrWhiteSpace(programData))
@@ -28,22 +29,50 @@ public static class AgentLoggingConfigurator
         return Path.Combine(AppContext.BaseDirectory, "logs");
     }
 
-    public static LoggerConfiguration BuildLoggerConfiguration(
-        FileLoggingOptions options,
-        string assemblyVersion,
-        out string? resolvedLogFilePath)
+    public static LogEventLevel ResolveMinimumLevel(FileLoggingOptions options, IConfiguration? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var config = new LoggerConfiguration()
-            .MinimumLevel.Information()
+        string? configured = options.MinimumLevel;
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            configured = configuration?["Logging:LogLevel:Default"];
+        }
+
+        if (!string.IsNullOrWhiteSpace(configured) &&
+            Enum.TryParse<LogEventLevel>(configured.Trim(), ignoreCase: true, out LogEventLevel parsed))
+        {
+            return parsed;
+        }
+
+        return LogEventLevel.Information;
+    }
+
+    public static LoggerConfiguration BuildLoggerConfiguration(
+        FileLoggingOptions options,
+        string assemblyVersion,
+        out string? resolvedLogFilePath,
+        IConfiguration? configuration = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        LogEventLevel minimumLevel = ResolveMinimumLevel(options, configuration);
+
+        LoggerConfiguration config = new LoggerConfiguration()
+            .MinimumLevel.Is(minimumLevel)
             .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
             .MinimumLevel.Override("Microsoft.AspNetCore.SignalR", LogEventLevel.Warning)
             .Enrich.FromLogContext()
             .Enrich.WithProperty("ApplicationName", "GameServer.Windows.Agent")
             .Enrich.WithProperty("ApplicationVersion", assemblyVersion)
-            .Enrich.WithProperty("NodeName", Environment.MachineName)
-            .WriteTo.Console();
+            .Enrich.WithProperty("NodeName", Environment.MachineName);
+
+        if (configuration is not null && configuration.GetSection("Serilog").Exists())
+        {
+            config.ReadFrom.Configuration(configuration);
+        }
+
+        config.WriteTo.Console();
 
         resolvedLogFilePath = null;
         if (!options.Enabled)
@@ -51,15 +80,15 @@ public static class AgentLoggingConfigurator
             return config;
         }
 
-        var logDir = ResolveLogDirectory(options);
+        string logDir = ResolveLogDirectory(options);
         Directory.CreateDirectory(logDir);
 
-        var fileName = string.IsNullOrWhiteSpace(options.FileName)
+        string fileName = string.IsNullOrWhiteSpace(options.FileName)
             ? "windows-agent-.log"
             : options.FileName.Trim();
         resolvedLogFilePath = Path.Combine(logDir, fileName);
 
-        var fileSizeLimit = options.FileSizeLimitBytes > 0
+        long fileSizeLimit = options.FileSizeLimitBytes > 0
             ? options.FileSizeLimitBytes
             : 10L * 1024 * 1024;
         int? retainedCount = options.RetainedFileCountLimit > 0

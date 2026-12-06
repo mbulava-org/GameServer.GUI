@@ -281,7 +281,7 @@ jobs:
             echo "::warning::Docker publish jobs disabled for branch '$BRANCH_NAME': $BRANCH_TAG_PUBLISH_REASON"
           fi
 
-          # Calculate push decisions: (project changed) OR (tests changed) OR (force publish)
+          # Calculate push decisions: (project changed) OR (client changed) OR (tests changed) OR (force publish)
           if [ "$DOCKER_PUBLISH_ALLOWED" = "true" ] && { [ "$BACKEND_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; }; then
             echo "push_backend=true" >> $GITHUB_OUTPUT
             echo "  ✅ Backend will be pushed (changed=$BACKEND_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
@@ -290,28 +290,28 @@ jobs:
             echo "  ⏭️  Backend push skipped (docker_allowed=$DOCKER_PUBLISH_ALLOWED, changed=$BACKEND_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           fi
 
-          if [ "$DOCKER_PUBLISH_ALLOWED" = "true" ] && { [ "$AGENT_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; }; then
+          if [ "$DOCKER_PUBLISH_ALLOWED" = "true" ] && { [ "$AGENT_CHANGED" = "true" ] || [ "$CLIENT_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; }; then
             echo "push_agent=true" >> $GITHUB_OUTPUT
-            echo "  ✅ Agent will be pushed (changed=$AGENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
+            echo "  ✅ Agent will be pushed (changed=$AGENT_CHANGED, client=$CLIENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           else
             echo "push_agent=false" >> $GITHUB_OUTPUT
-            echo "  ⏭️  Agent push skipped (docker_allowed=$DOCKER_PUBLISH_ALLOWED, changed=$AGENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
+            echo "  ⏭️  Agent push skipped (docker_allowed=$DOCKER_PUBLISH_ALLOWED, changed=$AGENT_CHANGED, client=$CLIENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           fi
 
-          if [ "$WINDOWS_AGENT_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; then
+          if [ "$WINDOWS_AGENT_CHANGED" = "true" ] || [ "$CLIENT_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; then
             echo "push_windows_agent=true" >> $GITHUB_OUTPUT
-            echo "  ✅ Windows Agent will be published (changed=$WINDOWS_AGENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
+            echo "  ✅ Windows Agent will be published (changed=$WINDOWS_AGENT_CHANGED, client=$CLIENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           else
             echo "push_windows_agent=false" >> $GITHUB_OUTPUT
             echo "  ⏭️  Windows Agent publish skipped (no changes, not forced)"
           fi
 
-          if [ "$DOCKER_PUBLISH_ALLOWED" = "true" ] && { [ "$WEB_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; }; then
+          if [ "$DOCKER_PUBLISH_ALLOWED" = "true" ] && { [ "$WEB_CHANGED" = "true" ] || [ "$CLIENT_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; }; then
             echo "push_web=true" >> $GITHUB_OUTPUT
-            echo "  ✅ Web will be pushed (changed=$WEB_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
+            echo "  ✅ Web will be pushed (changed=$WEB_CHANGED, client=$CLIENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           else
             echo "push_web=false" >> $GITHUB_OUTPUT
-            echo "  ⏭️  Web push skipped (docker_allowed=$DOCKER_PUBLISH_ALLOWED, changed=$WEB_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
+            echo "  ⏭️  Web push skipped (docker_allowed=$DOCKER_PUBLISH_ALLOWED, changed=$WEB_CHANGED, client=$CLIENT_CHANGED, tests=$TESTS_CHANGED, force=$FORCE_PUBLISH)"
           fi
 
           if [ "$CLIENT_CHANGED" = "true" ] || [ "$API_CHANGED" = "true" ] || [ "$TESTS_CHANGED" = "true" ] || [ "$FORCE_PUBLISH" = "true" ]; then
@@ -531,7 +531,15 @@ jobs:
           NUGET_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore dependencies
-        run: dotnet restore src/GameServer.Windows.Agent/GameServer.Windows.Agent.csproj -r win-x64
+        run: |
+          dotnet restore src/GameServer.API/GameServer.API.csproj
+          dotnet restore src/GameServer.API.Client/GameServer.API.Client.csproj
+          dotnet restore src/GameServer.Windows.Agent/GameServer.Windows.Agent.csproj -r win-x64
+
+      - name: Build API and Client for NSwag
+        run: |
+          dotnet build src/GameServer.API/GameServer.API.csproj -c Release --no-restore
+          dotnet build src/GameServer.API.Client/GameServer.API.Client.csproj -c Release --no-restore
 
       - name: Publish Windows Agent (win-x64)
         run: |
@@ -540,6 +548,7 @@ jobs:
             -r win-x64 \
             --no-restore \
             --self-contained false \
+            -p:GeneratePackageOnBuild=false \
             -p:Version=${{ needs.setup.outputs.new_version }} \
             -p:AssemblyVersion=${{ needs.setup.outputs.new_version }} \
             -p:FileVersion=${{ needs.setup.outputs.new_version }} \

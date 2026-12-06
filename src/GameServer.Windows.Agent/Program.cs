@@ -22,7 +22,7 @@ FileLoggingOptions fileLoggingOptions = builder.Configuration
     .Get<FileLoggingOptions>() ?? new FileLoggingOptions();
 
 Log.Logger = AgentLoggingConfigurator
-    .BuildLoggerConfiguration(fileLoggingOptions, assemblyVersion, out string? resolvedLogFilePath)
+    .BuildLoggerConfiguration(fileLoggingOptions, assemblyVersion, out string? resolvedLogFilePath, builder.Configuration)
     .CreateLogger();
 
 builder.Host.UseSerilog();

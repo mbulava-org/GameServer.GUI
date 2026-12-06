@@ -1036,6 +1036,10 @@ public sealed class GameServerDeploymentService(
                 }
 
                 forwards.Add(new WindowsNlbPortForward(port.NlbPort, port.TargetPort, "udp"));
+                if (port.TargetPort != port.OriginalContainerPort)
+                {
+                    UpdateMappedSettingForPort(revision, effectiveSettings, port.OriginalContainerPort, "udp", port.TargetPort);
+                }
             }
             else
             {
@@ -1056,7 +1060,7 @@ public sealed class GameServerDeploymentService(
                         "Remapped Windows Agent TCP target port for server {ServerId}: NLB {NlbPort}/tcp -> Windows {TargetPort}/tcp (requested {RequestedPort}/tcp was busy)",
                         server.ServerId, port.NlbPort, remapped.Value, targetTcpPort);
 
-                    UpdateMappedSettingForTcpPort(revision, effectiveSettings, port.OriginalContainerPort, remapped.Value);
+                    UpdateMappedSettingForPort(revision, effectiveSettings, port.OriginalContainerPort, "tcp", remapped.Value);
                     targetTcpPort = remapped.Value;
                 }
 
@@ -1092,8 +1096,10 @@ public sealed class GameServerDeploymentService(
             {
                 var proto = string.Equals(p.Protocol, "udp", StringComparison.OrdinalIgnoreCase) ? "udp" : "tcp";
                 var nlbPort = p.PublishedPort > 0 ? p.PublishedPort : p.ContainerPort;
+                // UDP on Windows Agent has no NAT translation and must bind the same port as the NLB.
+                // TCP can bind the template port (or be remapped if busy on the Windows host).
                 var targetPort = proto == "udp"
-                    ? (p.ContainerPort > 0 ? p.ContainerPort : nlbPort)
+                    ? nlbPort
                     : (p.ContainerPort > 0 ? p.ContainerPort : nlbPort);
 
                 if (nlbPort > 0)
@@ -1133,21 +1139,22 @@ public sealed class GameServerDeploymentService(
         return desired;
     }
 
-    private static void UpdateMappedSettingForTcpPort(
+    private static void UpdateMappedSettingForPort(
         GameTypeRevision revision,
         Dictionary<string, string?> effectiveSettings,
         int originalContainerPort,
-        int newTargetTcpPort)
+        string protocol,
+        int newTargetPort)
     {
         foreach (var def in revision.SettingDefinitions)
         {
             var matchesMapping = def.Metadata?.PortMappings?.Any(pm =>
                 pm.TargetContainerPort == originalContainerPort &&
-                string.Equals(pm.TargetProtocol, "tcp", StringComparison.OrdinalIgnoreCase)) == true;
+                string.Equals(pm.TargetProtocol, protocol, StringComparison.OrdinalIgnoreCase)) == true;
 
             if (matchesMapping)
             {
-                effectiveSettings[def.SettingKey] = newTargetTcpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                effectiveSettings[def.SettingKey] = newTargetPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
         }
     }
