@@ -247,6 +247,7 @@ namespace GameServer.API
                 builder.Services.AddScoped<Interfaces.IWindowsAgentOperations, ServicesV2.WindowsAgentOperations>();
                 builder.Services.AddSingleton<Interfaces.ITraefikWindowsNlbService, ServicesV2.TraefikWindowsNlbService>();
                 builder.Services.AddSingleton<Interfaces.ISwarmPortAvailabilityService, ServicesV2.SwarmPortAvailabilityService>();
+                builder.Services.AddScoped<Interfaces.IAgentMonitoringService, ServicesV2.AgentMonitoringService>();
                 builder.Services.AddScoped<ServicesV2.IGameServerBackupService, ServicesV2.GameServerBackupService>();
                 builder.Services.AddHostedService<ServicesV2.BackupCleanupBackgroundService>();
                 builder.Services.AddSingleton<ServicesV2.IDockerRegistryService, ServicesV2.DockerRegistryService>();

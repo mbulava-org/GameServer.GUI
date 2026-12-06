@@ -32,6 +32,7 @@ public sealed class LayoutAndNavigationTests : BunitContext
             Assert.Contains("Home", cut.Markup);
             Assert.Contains("Servers", cut.Markup);
             Assert.Contains("Game Types", cut.Markup);
+            Assert.Contains("Agents", cut.Markup);
             Assert.Contains("Mount Types", cut.Markup);
         });
     }

@@ -16,6 +16,8 @@ namespace GameServer.API.Services
         private readonly TimeSpan _heartbeatTimeout;
         private readonly ILogger<AgentRegistryService> _logger;
 
+        private const int MaxMetricHistorySamples = 60;
+
         // connectionId → NodeAgentEndpoint
         private readonly ConcurrentDictionary<string, NodeAgentEndpoint> _agentsByConnection = new();
 
@@ -24,6 +26,9 @@ namespace GameServer.API.Services
 
         // containerId → connectionId (for quick container-to-agent lookup)
         private readonly ConcurrentDictionary<string, string> _containerToConnection = new();
+
+        // nodeId → recent metric samples (ring-bounded under per-queue lock)
+        private readonly ConcurrentDictionary<string, Queue<AgentSystemMetricSample>> _metricsHistoryByNode = new(StringComparer.OrdinalIgnoreCase);
 
         public AgentRegistryService(ILogger<AgentRegistryService> logger, IConfiguration? configuration = null)
         {
@@ -47,7 +52,8 @@ namespace GameServer.API.Services
                 IsManagerNode = info.IsManagerNode,
                 HostType = string.IsNullOrWhiteSpace(info.HostType) ? "docker" : info.HostType.Trim().ToLowerInvariant(),
                 Capabilities = info.Capabilities != null ? new List<string>(info.Capabilities) : new List<string>(),
-                NodeLabels = info.NodeLabels ?? new(StringComparer.OrdinalIgnoreCase)
+                NodeLabels = info.NodeLabels ?? new(StringComparer.OrdinalIgnoreCase),
+                AgentVersion = string.IsNullOrWhiteSpace(info.AgentVersion) ? null : info.AgentVersion.Trim()
             };
 
             _agentsByConnection[connectionId] = endpoint;
@@ -97,6 +103,11 @@ namespace GameServer.API.Services
             agent.LastHeartbeat = DateTime.UtcNow;
             agent.IsHealthy = string.Equals(heartbeat.Health, "healthy", StringComparison.OrdinalIgnoreCase);
 
+            if (heartbeat.SystemMetrics is not null)
+            {
+                ApplyAgentMetrics(agent, heartbeat.SystemMetrics);
+            }
+
             // Only replace target mappings when the heartbeat explicitly carries ContainerIds or ServerIds
             // (e.g. Windows Agent or legacy callers). Docker agents report managed containers via UpdateManagedContainers.
             if (heartbeat.ContainerIds is not null || heartbeat.ServerIds is not null)
@@ -119,6 +130,7 @@ namespace GameServer.API.Services
                 }
 
                 ReplaceAgentTargets(connectionId, targetIds);
+                agent.ManagedServerIds = targetIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList();
 
                 _logger.LogDebug(
                     "Agent heartbeat: Node={NodeName} ({NodeId}), Health={Health}, Targets={TargetCount}",
@@ -156,14 +168,23 @@ namespace GameServer.API.Services
                 return;
             }
 
-            var validContainerIds = snapshot.Containers
+            var validContainers = snapshot.Containers
                 .Where(c =>
                     !string.IsNullOrWhiteSpace(c.ContainerId) &&
                     !string.IsNullOrWhiteSpace(c.ServerId) &&
                     string.Equals(c.ManagedLabelValue, ServiceLabels.ManagedValue, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            var validContainerIds = validContainers
                 .Select(c => c.ContainerId)
                 .Distinct(StringComparer.Ordinal)
                 .ToHashSet(StringComparer.Ordinal);
+
+            agent.ManagedServerIds = validContainers
+                .Select(c => c.ServerId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             var oldContainers = _containerToConnection
                 .Where(kvp => kvp.Value == connectionId)
@@ -360,6 +381,86 @@ namespace GameServer.API.Services
             }
 
             return managerAgent;
+        }
+
+        public void RecordAgentMetrics(string nodeId, AgentSystemMetrics metrics)
+        {
+            if (string.IsNullOrWhiteSpace(nodeId) || metrics is null)
+            {
+                return;
+            }
+
+            var agent = GetAgentByNodeId(nodeId);
+            if (agent is not null)
+            {
+                ApplyAgentMetrics(agent, metrics);
+                return;
+            }
+
+            AppendMetricSample(nodeId, metrics);
+        }
+
+        public IReadOnlyList<AgentSystemMetricSample> GetAgentMetricsHistory(string nodeId)
+        {
+            if (string.IsNullOrWhiteSpace(nodeId))
+            {
+                return Array.Empty<AgentSystemMetricSample>();
+            }
+
+            if (!_metricsHistoryByNode.TryGetValue(nodeId, out var queue))
+            {
+                return Array.Empty<AgentSystemMetricSample>();
+            }
+
+            lock (queue)
+            {
+                return queue.ToList();
+            }
+        }
+
+        private void ApplyAgentMetrics(NodeAgentEndpoint agent, AgentSystemMetrics metrics)
+        {
+            agent.LatestMetrics = metrics;
+            agent.MetricsUpdatedAt = metrics.CollectedAtUtc == default ? DateTime.UtcNow : metrics.CollectedAtUtc;
+            if (!string.IsNullOrWhiteSpace(metrics.AgentVersion))
+            {
+                agent.AgentVersion = metrics.AgentVersion.Trim();
+            }
+
+            AppendMetricSample(agent.NodeId, metrics);
+        }
+
+        private void AppendMetricSample(string nodeId, AgentSystemMetrics metrics)
+        {
+            var queue = _metricsHistoryByNode.GetOrAdd(nodeId, _ => new Queue<AgentSystemMetricSample>());
+            var sampleTimestamp = metrics.CollectedAtUtc == default ? DateTime.UtcNow : metrics.CollectedAtUtc;
+            var sample = new AgentSystemMetricSample
+            {
+                TimestampUtc = sampleTimestamp,
+                CpuUsagePercent = metrics.CpuUsagePercent,
+                MemoryUsagePercent = metrics.MemoryUsagePercent,
+                UsedMemoryBytes = metrics.UsedMemoryBytes,
+                TotalMemoryBytes = metrics.TotalMemoryBytes,
+                LoadAverage1m = metrics.LoadAverage1m
+            };
+
+            lock (queue)
+            {
+                if (queue.Count > 0)
+                {
+                    var last = queue.Last();
+                    if (Math.Abs((sample.TimestampUtc - last.TimestampUtc).TotalSeconds) < 1.0)
+                    {
+                        return;
+                    }
+                }
+
+                queue.Enqueue(sample);
+                while (queue.Count > MaxMetricHistorySamples)
+                {
+                    queue.Dequeue();
+                }
+            }
         }
 
         private bool IsAgentHealthy(NodeAgentEndpoint agent)

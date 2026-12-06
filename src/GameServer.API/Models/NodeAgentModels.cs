@@ -42,6 +42,26 @@ namespace GameServer.API.Models
         /// Labels assigned to the Docker Swarm node running this agent
         /// </summary>
         public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Agent software version reported during registration or metrics polling.
+        /// </summary>
+        public string? AgentVersion { get; set; }
+
+        /// <summary>
+        /// Latest host system utilization snapshot reported by this agent.
+        /// </summary>
+        public AgentSystemMetrics? LatestMetrics { get; set; }
+
+        /// <summary>
+        /// UTC timestamp when LatestMetrics was last updated.
+        /// </summary>
+        public DateTime? MetricsUpdatedAt { get; set; }
+
+        /// <summary>
+        /// Managed game server IDs currently reported as active on this agent node.
+        /// </summary>
+        public List<string> ManagedServerIds { get; set; } = new();
     }
 
     /// <summary>
@@ -70,6 +90,11 @@ namespace GameServer.API.Models
         /// Labels assigned to the Docker Swarm node running this agent
         /// </summary>
         public Dictionary<string, string> NodeLabels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Software version of the registering agent.
+        /// </summary>
+        public string? AgentVersion { get; set; }
     }
 
     /// <summary>
@@ -82,6 +107,72 @@ namespace GameServer.API.Models
         public List<string>? ServerIds { get; set; }
         public string Health { get; set; } = "healthy";
         public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+        public AgentSystemMetrics? SystemMetrics { get; set; }
+    }
+
+    /// <summary>
+    /// Host-level system utilization snapshot reported by a Docker or Windows agent.
+    /// </summary>
+    public class AgentSystemMetrics
+    {
+        public DateTime CollectedAtUtc { get; set; } = DateTime.UtcNow;
+        public string HostName { get; set; } = string.Empty;
+        public string OsDescription { get; set; } = string.Empty;
+        public string? KernelVersion { get; set; }
+        public string Architecture { get; set; } = string.Empty;
+        public string AgentVersion { get; set; } = string.Empty;
+        public string? DockerVersion { get; set; }
+
+        public int ProcessorCount { get; set; }
+        public double CpuUsagePercent { get; set; }
+        public double? LoadAverage1m { get; set; }
+        public double? LoadAverage5m { get; set; }
+        public double? LoadAverage15m { get; set; }
+
+        public long TotalMemoryBytes { get; set; }
+        public long UsedMemoryBytes { get; set; }
+        public long AvailableMemoryBytes { get; set; }
+        public double MemoryUsagePercent { get; set; }
+
+        public long? UptimeSeconds { get; set; }
+
+        public int? TotalContainers { get; set; }
+        public int? RunningContainers { get; set; }
+        public int? PausedContainers { get; set; }
+        public int? StoppedContainers { get; set; }
+        public int? ImagesCount { get; set; }
+
+        public int? RunningManagedServers { get; set; }
+        public int? TotalManagedServers { get; set; }
+
+        public List<AgentDriveMetrics> Drives { get; set; } = new();
+    }
+
+    /// <summary>
+    /// Disk / filesystem capacity and usage reported by an agent node.
+    /// </summary>
+    public class AgentDriveMetrics
+    {
+        public string Name { get; set; } = string.Empty;
+        public string VolumeLabel { get; set; } = string.Empty;
+        public string FileSystem { get; set; } = string.Empty;
+        public long TotalBytes { get; set; }
+        public long UsedBytes { get; set; }
+        public long AvailableFreeBytes { get; set; }
+        public double UsedPercent { get; set; }
+    }
+
+    /// <summary>
+    /// Compact point-in-time host utilization sample retained in memory for trend charts.
+    /// </summary>
+    public sealed class AgentSystemMetricSample
+    {
+        public DateTime TimestampUtc { get; set; }
+        public double CpuUsagePercent { get; set; }
+        public double MemoryUsagePercent { get; set; }
+        public long UsedMemoryBytes { get; set; }
+        public long TotalMemoryBytes { get; set; }
+        public double? LoadAverage1m { get; set; }
     }
 
     /// <summary>

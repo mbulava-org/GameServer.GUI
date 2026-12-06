@@ -81,6 +81,7 @@ builder.Services.AddSingleton(runtimeConfigurationSource.Provider);
 
 // Register services
 builder.Services.AddSingleton<IContainerService, ContainerService>();
+builder.Services.AddSingleton<IHostSystemMetricsService, HostSystemMetricsService>();
 builder.Services.AddSingleton<AgentDistributedConfigurationApplier>();
 
 // Register Agent Registration background service (new architecture)
@@ -110,8 +111,9 @@ app.UseSerilogRequestLogging(options =>
             return Serilog.Events.LogEventLevel.Warning;
         }
 
-        // Suppress 200 responses on /health endpoint to reduce log noise
-        if (httpContext.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
+        // Suppress 200 responses on /health and /system/metrics endpoints to reduce log noise
+        if (httpContext.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase) ||
+            httpContext.Request.Path.StartsWithSegments("/system/metrics", StringComparison.OrdinalIgnoreCase))
         {
             return Serilog.Events.LogEventLevel.Verbose;
         }

@@ -1,4 +1,6 @@
+using System.Reflection;
 using GameServer.Windows.Agent.Configurations;
+using GameServer.Windows.Agent.Controllers;
 using GameServer.Windows.Agent.Interfaces;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Options;
@@ -11,6 +13,8 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
     private readonly AgentRegistrationOptions _options;
     private readonly WindowsAgentOptions _rootOptions;
     private readonly IGameProcessManager _processManager;
+    private readonly IWindowsResourceMonitor? _resourceMonitor;
+    private readonly string _agentVersion;
     private HubConnection? _hubConnection;
     private string _nodeId = string.Empty;
     private string _nodeName = string.Empty;
@@ -19,12 +23,15 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
     public AgentRegistrationService(
         ILogger<AgentRegistrationService> logger,
         IOptions<WindowsAgentOptions> options,
-        IGameProcessManager processManager)
+        IGameProcessManager processManager,
+        IWindowsResourceMonitor? resourceMonitor = null)
     {
         _logger = logger;
         _rootOptions = options.Value;
         _options = options.Value.AgentRegistration;
         _processManager = processManager;
+        _resourceMonitor = resourceMonitor;
+        _agentVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.0.1";
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -173,7 +180,8 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             Capabilities = _options.Capabilities,
             RegisteredAt = DateTime.UtcNow,
             IsManagerNode = false,
-            HostType = "windows"
+            HostType = "windows",
+            AgentVersion = _agentVersion
         };
 
         await _hubConnection!.InvokeAsync("RegisterAgent", registration).ConfigureAwait(false);
@@ -192,17 +200,33 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             {
                 if (_hubConnection?.State == HubConnectionState.Connected)
                 {
-                    var runningServers = _processManager.GetAllServers()
+                    var allServers = _processManager.GetAllServers().ToList();
+                    var runningServers = allServers
                         .Where(s => s.Status == Models.ServerProcessStatus.Running)
                         .Select(s => s.ServerId)
                         .ToList();
+
+                    WindowsSystemMetricsResponse? systemMetrics = null;
+                    if (_resourceMonitor is not null)
+                    {
+                        try
+                        {
+                            var hostSnapshot = _resourceMonitor.GetHostSnapshot();
+                            systemMetrics = SystemController.MapToMetricsResponse(hostSnapshot, runningServers.Count, allServers.Count);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogDebug(ex, "Failed to collect Windows host metrics for heartbeat.");
+                        }
+                    }
 
                     var heartbeat = new
                     {
                         NodeId = _nodeId,
                         ContainerIds = runningServers, // Reuses containerIds property for compatibility with existing hub
                         Health = "healthy",
-                        Timestamp = DateTime.UtcNow
+                        Timestamp = DateTime.UtcNow,
+                        SystemMetrics = systemMetrics
                     };
 
                     await _hubConnection.InvokeAsync("SendHeartbeat", heartbeat, stoppingToken).ConfigureAwait(false);

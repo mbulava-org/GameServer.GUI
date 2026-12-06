@@ -1,0 +1,904 @@
+@page "/agents"
+@attribute [Authorize(Roles = "Admin,GameManager")]
+@using System.Globalization
+@using GameServer.Web.Models.V2
+@using GameServer.Web.Services
+@using GameServer.Web.Services.V2
+@using Radzen
+@using Radzen.Blazor
+@inject IAgentsApiService AgentsApi
+@inject NotificationService NotificationService
+@inject NavigationManager Navigation
+@inject IUserTimeZoneService TimeZoneService
+@inject ILogger<AgentsManager> Logger
+@implements IAsyncDisposable
+
+<PageTitle>Agents &amp; Nodes - Game Server Manager</PageTitle>
+
+<RadzenStack Gap="1.25rem">
+    <RadzenRow AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween">
+        <RadzenColumn Size="12" SizeMD="7">
+            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                <RadzenIcon Icon="hub" Style="font-size: 2rem; color: var(--rz-primary);" />
+                <div>
+                    <RadzenText TextStyle="TextStyle.H4" Style="font-weight: 700;" class="mb-0">Agents &amp; Nodes</RadzenText>
+                    <RadzenText TextStyle="TextStyle.Body2" class="rz-text-secondary mb-0">
+                        Live host system utilization across Docker Swarm and Windows agents
+                    </RadzenText>
+                </div>
+            </RadzenStack>
+        </RadzenColumn>
+        <RadzenColumn Size="12" SizeMD="5">
+            <div class="d-flex justify-content-md-end align-items-center gap-2 flex-wrap">
+                <div class="d-flex align-items-center gap-1">
+                    <span class="text-muted small">Auto-refresh:</span>
+                    <RadzenDropDown TValue="int"
+                                    Data="@AutoRefreshOptions"
+                                    TextProperty="Label"
+                                    ValueProperty="Seconds"
+                                    Value="@autoRefreshSeconds"
+                                    Change="@(args => OnAutoRefreshChanged((int)args))"
+                                    Style="width: 115px;" />
+                </div>
+                <RadzenButton Icon="refresh"
+                              Text="Refresh"
+                              ButtonStyle="ButtonStyle.Light"
+                              Click="@(() => LoadAgentsAsync(refreshLive: true, showErrorToast: true))"
+                              Disabled="@isRefreshing" />
+            </div>
+        </RadzenColumn>
+    </RadzenRow>
+
+    @if (isInitialLoad)
+    {
+        <RadzenCard class="rz-shadow-2">
+            <div class="text-center py-5">
+                <RadzenProgressBarCircular Mode="ProgressBarMode.Indeterminate" />
+                <p class="mt-3 text-muted mb-0">Collecting system utilization from registered agents...</p>
+            </div>
+        </RadzenCard>
+    }
+    else
+    {
+        @* Cluster Summary KPI Strip *@
+        <div class="row g-3">
+            <div class="col-sm-6 col-xl-3">
+                <RadzenCard class="rz-shadow-1 h-100 agent-kpi-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-text-secondary mb-1">Agents Online</RadzenText>
+                            <div class="agent-kpi-value">
+                                @overview.HealthyAgents <span class="text-muted fs-5 fw-normal">/ @overview.TotalAgents</span>
+                            </div>
+                        </div>
+                        <RadzenIcon Icon="hub" Style="font-size: 2rem; color: var(--rz-primary);" />
+                    </div>
+                    <div class="d-flex gap-2 mt-2 flex-wrap">
+                        <RadzenBadge BadgeStyle="BadgeStyle.Info" Variant="Variant.Flat" Text="@($"Docker: {overview.DockerAgents}")" />
+                        <RadzenBadge BadgeStyle="BadgeStyle.Secondary" Variant="Variant.Flat" Text="@($"Windows: {overview.WindowsAgents}")" />
+                        @if (overview.UnhealthyAgents > 0)
+                        {
+                            <RadzenBadge BadgeStyle="BadgeStyle.Danger" Variant="Variant.Flat" Text="@($"Issues: {overview.UnhealthyAgents}")" />
+                        }
+                    </div>
+                </RadzenCard>
+            </div>
+
+            <div class="col-sm-6 col-xl-3">
+                <RadzenCard class="rz-shadow-1 h-100 agent-kpi-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-text-secondary mb-1">Cluster CPU</RadzenText>
+                            <div class="agent-kpi-value">
+                                @(overview.AverageCpuUsagePercent.HasValue ? $"{overview.AverageCpuUsagePercent.Value:F1}%" : "n/a")
+                            </div>
+                        </div>
+                        <RadzenIcon Icon="memory" Style="font-size: 2rem; color: var(--rz-primary);" />
+                    </div>
+                    <div class="agent-progress-track mt-2">
+                        <div class="agent-progress-fill @GetUtilizationBarClass(overview.AverageCpuUsagePercent ?? 0)"
+                             style="width: @FormatBarWidth(overview.AverageCpuUsagePercent ?? 0);"></div>
+                    </div>
+                    <div class="text-muted small mt-1">
+                        @overview.TotalProcessors total logical cores across reporting nodes
+                    </div>
+                </RadzenCard>
+            </div>
+
+            <div class="col-sm-6 col-xl-3">
+                <RadzenCard class="rz-shadow-1 h-100 agent-kpi-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-text-secondary mb-1">Cluster Memory</RadzenText>
+                            <div class="agent-kpi-value">
+                                @(overview.AggregateMemoryUsagePercent.HasValue ? $"{overview.AggregateMemoryUsagePercent.Value:F1}%" : "n/a")
+                            </div>
+                        </div>
+                        <RadzenIcon Icon="storage" Style="font-size: 2rem; color: var(--rz-info);" />
+                    </div>
+                    <div class="agent-progress-track mt-2">
+                        <div class="agent-progress-fill @GetUtilizationBarClass(overview.AggregateMemoryUsagePercent ?? 0)"
+                             style="width: @FormatBarWidth(overview.AggregateMemoryUsagePercent ?? 0);"></div>
+                    </div>
+                    <div class="text-muted small mt-1">
+                        @(overview.TotalMemoryBytes > 0
+                            ? $"{FormatBytes(overview.UsedMemoryBytes)} / {FormatBytes(overview.TotalMemoryBytes)}"
+                            : "No memory telemetry reported yet")
+                    </div>
+                </RadzenCard>
+            </div>
+
+            <div class="col-sm-6 col-xl-3">
+                <RadzenCard class="rz-shadow-1 h-100 agent-kpi-card">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-text-secondary mb-1">Storage &amp; Workloads</RadzenText>
+                            <div class="agent-kpi-value">
+                                @(overview.AggregateStorageUsagePercent.HasValue ? $"{overview.AggregateStorageUsagePercent.Value:F1}%" : "n/a")
+                            </div>
+                        </div>
+                        <RadzenIcon Icon="hard_drive" Style="font-size: 2rem; color: var(--rz-warning);" />
+                    </div>
+                    <div class="agent-progress-track mt-2">
+                        <div class="agent-progress-fill @GetUtilizationBarClass(overview.AggregateStorageUsagePercent ?? 0)"
+                             style="width: @FormatBarWidth(overview.AggregateStorageUsagePercent ?? 0);"></div>
+                    </div>
+                    <div class="text-muted small mt-1">
+                        @(overview.TotalStorageBytes > 0
+                            ? $"{FormatBytes(overview.UsedStorageBytes)} / {FormatBytes(overview.TotalStorageBytes)}"
+                            : "No storage telemetry")
+                        &middot; @overview.TotalManagedServers active server@(overview.TotalManagedServers == 1 ? string.Empty : "s")
+                    </div>
+                </RadzenCard>
+            </div>
+        </div>
+
+        @* Filters Bar *@
+        <RadzenCard class="rz-shadow-1 py-2">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <RadzenDropDown TValue="string"
+                                    Data="@HostTypeFilterOptions"
+                                    TextProperty="Label"
+                                    ValueProperty="Value"
+                                    @bind-Value="@selectedHostType"
+                                    Style="width: 150px;" />
+                    <RadzenDropDown TValue="string"
+                                    Data="@HealthFilterOptions"
+                                    TextProperty="Label"
+                                    ValueProperty="Value"
+                                    @bind-Value="@selectedHealthFilter"
+                                    Style="width: 150px;" />
+                    <RadzenTextBox @bind-Value="@searchText"
+                                   Placeholder="Filter by node, OS, URL, or server..."
+                                   Style="min-width: 240px;" />
+                </div>
+                <div class="text-muted small">
+                    Showing @FilteredAgents.Count of @overview.TotalAgents node@(overview.TotalAgents == 1 ? string.Empty : "s")
+                    @if (lastUpdatedAtUtc.HasValue)
+                    {
+                        <span> &middot; Updated @TimeZoneService.FormatLocalDateTime(lastUpdatedAtUtc.Value, "HH:mm:ss")</span>
+                    }
+                </div>
+            </div>
+        </RadzenCard>
+
+        @if (!overview.Agents.Any())
+        {
+            <RadzenCard class="rz-shadow-2">
+                <div class="text-center py-5">
+                    <RadzenIcon Icon="cloud_off" Style="font-size: 3rem; color: var(--rz-text-disabled-color);" />
+                    <h5 class="mt-3 mb-1">No Agents Registered</h5>
+                    <p class="text-muted mb-0">
+                        Start a Docker Agent or Windows Agent configured with this Primary Service URL and it will appear here automatically.
+                    </p>
+                </div>
+            </RadzenCard>
+        }
+        else if (!FilteredAgents.Any())
+        {
+            <RadzenCard class="rz-shadow-2">
+                <div class="text-center py-4">
+                    <RadzenIcon Icon="filter_alt_off" Style="font-size: 2.5rem; color: var(--rz-text-disabled-color);" />
+                    <p class="text-muted mt-2 mb-0">No agents match the active filter criteria.</p>
+                </div>
+            </RadzenCard>
+        }
+        else
+        {
+            <div class="row g-3">
+                @foreach (var agent in FilteredAgents)
+                {
+                    var isExpanded = expandedNodeIds.Contains(agent.NodeId);
+                    var isWindows = string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase);
+
+                    <div class="col-12 col-xl-6" @key="agent.NodeId">
+                        <RadzenCard class="rz-shadow-2 h-100 agent-node-card">
+                            @* Node Header *@
+                            <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+                                <div class="d-flex align-items-center gap-2">
+                                    <div class="agent-host-icon @(isWindows ? "agent-host-windows" : "agent-host-docker")">
+                                        <RadzenIcon Icon="@(isWindows ? "desktop_windows" : "dns")" />
+                                    </div>
+                                    <div>
+                                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                                            <h5 class="mb-0 fw-bold">@agent.NodeName</h5>
+                                            <RadzenBadge BadgeStyle="@GetHostBadgeStyle(agent)"
+                                                         Variant="Variant.Flat"
+                                                         Text="@GetHostTypeLabel(agent)" />
+                                            @if (!string.IsNullOrWhiteSpace(agent.AgentVersion))
+                                            {
+                                                <span class="text-muted small">v@agent.AgentVersion</span>
+                                            }
+                                        </div>
+                                        <div class="text-muted small mt-1">
+                                            @if (agent.Metrics is not null)
+                                            {
+                                                <span>@agent.Metrics.OsDescription</span>
+                                                @if (!string.IsNullOrWhiteSpace(agent.Metrics.Architecture))
+                                                {
+                                                    <span> &middot; @agent.Metrics.Architecture</span>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(agent.Metrics.DockerVersion))
+                                                {
+                                                    <span> &middot; Docker @agent.Metrics.DockerVersion</span>
+                                                }
+                                                @if (agent.Metrics.UptimeSeconds.HasValue)
+                                                {
+                                                    <span> &middot; Up @FormatUptime(agent.Metrics.UptimeSeconds.Value)</span>
+                                                }
+                                            }
+                                            else
+                                            {
+                                                <span>Node ID: @agent.NodeId</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                                <RadzenBadge BadgeStyle="@GetHealthBadgeStyle(agent)"
+                                             Text="@agent.HealthStatus"
+                                             IsPill="true" />
+                            </div>
+
+                            <hr class="my-3" />
+
+                            @* System Utilization Bars *@
+                            @if (agent.Metrics is not null)
+                            {
+                                var m = agent.Metrics;
+                                <div class="row g-3">
+                                    <div class="col-md-6">
+                                        <div class="d-flex justify-content-between align-items-baseline mb-1">
+                                            <span class="fw-semibold small">
+                                                <RadzenIcon Icon="memory" Style="font-size: 1rem; vertical-align: middle;" class="me-1" />CPU
+                                            </span>
+                                            <span class="fw-bold small @GetUtilizationTextClass(m.CpuUsagePercent)">
+                                                @m.CpuUsagePercent.ToString("F1", CultureInfo.InvariantCulture)%
+                                            </span>
+                                        </div>
+                                        <div class="agent-progress-track">
+                                            <div class="agent-progress-fill @GetUtilizationBarClass(m.CpuUsagePercent)"
+                                                 style="width: @FormatBarWidth(m.CpuUsagePercent);"></div>
+                                        </div>
+                                        <div class="d-flex justify-content-between text-muted small mt-1">
+                                            <span>@m.ProcessorCount core@(m.ProcessorCount == 1 ? string.Empty : "s")</span>
+                                            @if (m.LoadAverage1m.HasValue)
+                                            {
+                                                <span>Load: @($"{m.LoadAverage1m:F2} / {m.LoadAverage5m:F2} / {m.LoadAverage15m:F2}")</span>
+                                            }
+                                        </div>
+                                    </div>
+
+                                    <div class="col-md-6">
+                                        <div class="d-flex justify-content-between align-items-baseline mb-1">
+                                            <span class="fw-semibold small">
+                                                <RadzenIcon Icon="storage" Style="font-size: 1rem; vertical-align: middle;" class="me-1" />Memory
+                                            </span>
+                                            <span class="fw-bold small @GetUtilizationTextClass(m.MemoryUsagePercent)">
+                                                @m.MemoryUsagePercent.ToString("F1", CultureInfo.InvariantCulture)%
+                                            </span>
+                                        </div>
+                                        <div class="agent-progress-track">
+                                            <div class="agent-progress-fill @GetUtilizationBarClass(m.MemoryUsagePercent)"
+                                                 style="width: @FormatBarWidth(m.MemoryUsagePercent);"></div>
+                                        </div>
+                                        <div class="d-flex justify-content-between text-muted small mt-1">
+                                            <span>@FormatBytes(m.UsedMemoryBytes) / @FormatBytes(m.TotalMemoryBytes)</span>
+                                            <span>@FormatBytes(m.AvailableMemoryBytes) free</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                @* Disk / Storage Breakdown *@
+                                @if (m.Drives.Any())
+                                {
+                                    <div class="mt-3">
+                                        <div class="fw-semibold small mb-2">
+                                            <RadzenIcon Icon="hard_drive" Style="font-size: 1rem; vertical-align: middle;" class="me-1" />Storage
+                                        </div>
+                                        <div class="d-flex flex-column gap-2">
+                                            @foreach (var drive in m.Drives)
+                                            {
+                                                <div class="agent-drive-row">
+                                                    <div class="d-flex justify-content-between align-items-baseline small mb-1">
+                                                        <div>
+                                                            <span class="fw-semibold">@drive.Name</span>
+                                                            @if (!string.IsNullOrWhiteSpace(drive.VolumeLabel))
+                                                            {
+                                                                <span class="text-muted"> (@drive.VolumeLabel)</span>
+                                                            }
+                                                            @if (!string.IsNullOrWhiteSpace(drive.FileSystem))
+                                                            {
+                                                                <span class="badge bg-light text-secondary border ms-1">@drive.FileSystem</span>
+                                                            }
+                                                        </div>
+                                                        <div class="text-muted">
+                                                            @FormatBytes(drive.UsedBytes) / @FormatBytes(drive.TotalBytes)
+                                                            <span class="fw-semibold ms-1 @GetUtilizationTextClass(drive.UsedPercent)">
+                                                                (@drive.UsedPercent.ToString("F1", CultureInfo.InvariantCulture)%)
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                    <div class="agent-progress-track agent-progress-track-sm">
+                                                        <div class="agent-progress-fill @GetUtilizationBarClass(drive.UsedPercent)"
+                                                             style="width: @FormatBarWidth(drive.UsedPercent);"></div>
+                                                    </div>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+
+                                @* Runtime / Container Counters *@
+                                <div class="d-flex gap-3 flex-wrap mt-3 pt-2 border-top small text-muted">
+                                    @if (m.TotalContainers.HasValue)
+                                    {
+                                        <span>
+                                            <strong>Containers:</strong> @(m.RunningContainers ?? 0) running / @m.TotalContainers total
+                                        </span>
+                                    }
+                                    @if (m.ImagesCount.HasValue)
+                                    {
+                                        <span><strong>Images:</strong> @m.ImagesCount</span>
+                                    }
+                                    @if (m.TotalManagedServers.HasValue)
+                                    {
+                                        <span>
+                                            <strong>Processes:</strong> @(m.RunningManagedServers ?? 0) running / @m.TotalManagedServers tracked
+                                        </span>
+                                    }
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="alert alert-light border small mb-0">
+                                    <RadzenIcon Icon="info" Style="font-size: 1rem; vertical-align: middle;" class="me-1" />
+                                    @(string.IsNullOrWhiteSpace(agent.MetricsError)
+                                        ? "Host utilization metrics have not been reported by this agent yet."
+                                        : agent.MetricsError)
+                                </div>
+                            }
+
+                            @if (!string.IsNullOrWhiteSpace(agent.MetricsError) && agent.Metrics is not null)
+                            {
+                                <div class="text-warning small mt-2">
+                                    <RadzenIcon Icon="warning" Style="font-size: 0.95rem; vertical-align: middle;" class="me-1" />
+                                    Live poll warning (showing cached heartbeat metrics): @agent.MetricsError
+                                </div>
+                            }
+
+                            @* Hosted Game Servers *@
+                            <div class="mt-3 pt-2 border-top">
+                                <div class="fw-semibold small mb-2">
+                                    Hosted Game Servers (@agent.ManagedServers.Count)
+                                </div>
+                                @if (agent.ManagedServers.Any())
+                                {
+                                    <div class="d-flex flex-wrap gap-1">
+                                        @foreach (var server in agent.ManagedServers)
+                                        {
+                                            <RadzenButton Text="@server.Name"
+                                                          Icon="sports_esports"
+                                                          ButtonStyle="ButtonStyle.Light"
+                                                          Size="ButtonSize.ExtraSmall"
+                                                          Click="@(() => Navigation.NavigateTo($"/gameservers-v2/{Uri.EscapeDataString(server.ServerId)}"))" />
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">No active game servers reported on this node.</span>
+                                }
+                            </div>
+
+                            @* Footer & Expandable Trends/Details *@
+                            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top small text-muted">
+                                <div>
+                                    <span>@agent.InternalUrl</span>
+                                    <span> &middot; Heartbeat: @TimeZoneService.FormatLocalDateTime(agent.LastHeartbeatUtc, "HH:mm:ss")</span>
+                                </div>
+                                <RadzenButton Text="@(isExpanded ? "Hide Details" : "Trends & Details")"
+                                              Icon="@(isExpanded ? "expand_less" : "show_chart")"
+                                              ButtonStyle="ButtonStyle.Light"
+                                              Size="ButtonSize.ExtraSmall"
+                                              Click="@(() => ToggleDetails(agent.NodeId))" />
+                            </div>
+
+                            @if (isExpanded)
+                            {
+                                var historyPoints = BuildChartPoints(agent.History);
+                                <div class="mt-3 pt-3 border-top">
+                                    @if (historyPoints.Count >= 2)
+                                    {
+                                        <div class="row g-3 mb-3">
+                                            <div class="col-md-6">
+                                                <div class="fw-semibold small mb-1 text-primary">Recent CPU % (@historyPoints.Count samples)</div>
+                                                <RadzenChart Style="height: 160px;">
+                                                    <RadzenLineSeries Data="@historyPoints"
+                                                                      CategoryProperty="Label"
+                                                                      ValueProperty="CpuUsagePercent"
+                                                                      Title="CPU %"
+                                                                      Smooth="true"
+                                                                      Stroke="var(--rz-primary)" />
+                                                    <RadzenCategoryAxis Padding="0" Formatter="@FormatBlank">
+                                                        <RadzenGridLines Visible="true" />
+                                                    </RadzenCategoryAxis>
+                                                    <RadzenValueAxis Min="0" Max="100" Step="25">
+                                                        <RadzenGridLines Visible="true" />
+                                                    </RadzenValueAxis>
+                                                    <RadzenLegend Visible="false" />
+                                                </RadzenChart>
+                                            </div>
+                                            <div class="col-md-6">
+                                                <div class="fw-semibold small mb-1 text-info">Recent Memory % (@historyPoints.Count samples)</div>
+                                                <RadzenChart Style="height: 160px;">
+                                                    <RadzenLineSeries Data="@historyPoints"
+                                                                      CategoryProperty="Label"
+                                                                      ValueProperty="MemoryUsagePercent"
+                                                                      Title="Memory %"
+                                                                      Smooth="true"
+                                                                      Stroke="var(--rz-info)" />
+                                                    <RadzenCategoryAxis Padding="0" Formatter="@FormatBlank">
+                                                        <RadzenGridLines Visible="true" />
+                                                    </RadzenCategoryAxis>
+                                                    <RadzenValueAxis Min="0" Max="100" Step="25">
+                                                        <RadzenGridLines Visible="true" />
+                                                    </RadzenValueAxis>
+                                                    <RadzenLegend Visible="false" />
+                                                </RadzenChart>
+                                            </div>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <p class="text-muted small mb-3">
+                                            Collecting telemetry samples — trend charts appear automatically once at least 2 samples are recorded.
+                                        </p>
+                                    }
+
+                                    <div class="row g-2 small">
+                                        <div class="col-md-6">
+                                            <div class="fw-semibold mb-1">Capabilities</div>
+                                            @if (agent.Capabilities.Any())
+                                            {
+                                                <div class="d-flex flex-wrap gap-1">
+                                                    @foreach (var cap in agent.Capabilities)
+                                                    {
+                                                        <RadzenBadge BadgeStyle="BadgeStyle.Light" Text="@cap" />
+                                                    }
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">None advertised</span>
+                                            }
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="fw-semibold mb-1">Node Labels</div>
+                                            @if (agent.NodeLabels.Any())
+                                            {
+                                                <div class="d-flex flex-wrap gap-1">
+                                                    @foreach (var label in agent.NodeLabels)
+                                                    {
+                                                        <RadzenBadge BadgeStyle="BadgeStyle.Secondary" Variant="Variant.Flat" Text="@($"{label.Key}={label.Value}")" />
+                                                    }
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">No labels</span>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </RadzenCard>
+                    </div>
+                }
+            </div>
+        }
+    }
+</RadzenStack>
+
+<style>
+    .agent-kpi-value {
+        font-size: 1.75rem;
+        font-weight: 700;
+        line-height: 1.2;
+    }
+
+    .agent-host-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .agent-host-docker {
+        background: rgba(13, 110, 253, 0.12);
+        color: var(--rz-primary);
+    }
+
+    .agent-host-windows {
+        background: rgba(108, 117, 125, 0.15);
+        color: #495057;
+    }
+
+    .agent-progress-track {
+        width: 100%;
+        height: 10px;
+        border-radius: 999px;
+        background-color: #e9ecef;
+        overflow: hidden;
+    }
+
+    .agent-progress-track-sm {
+        height: 7px;
+    }
+
+    .agent-progress-fill {
+        height: 100%;
+        border-radius: 999px;
+        transition: width 0.35s ease;
+    }
+
+    .agent-bar-normal {
+        background-color: var(--rz-primary);
+    }
+
+    .agent-bar-warning {
+        background-color: var(--rz-warning);
+    }
+
+    .agent-bar-danger {
+        background-color: var(--rz-danger);
+    }
+
+    .agent-drive-row {
+        padding: 0.4rem 0.6rem;
+        border-radius: 6px;
+        background-color: var(--rz-base-50, #f8f9fa);
+    }
+</style>
+
+@code {
+    private AgentsOverview overview = new();
+    private bool isInitialLoad = true;
+    private bool isRefreshing;
+    private DateTime? lastUpdatedAtUtc;
+
+    private string selectedHostType = "all";
+    private string selectedHealthFilter = "all";
+    private string searchText = string.Empty;
+    private int autoRefreshSeconds = 10;
+
+    private readonly HashSet<string> expandedNodeIds = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? autoRefreshCts;
+    private Task? autoRefreshTask;
+
+    private sealed record FilterOption(string Value, string Label);
+    private sealed record AutoRefreshOption(int Seconds, string Label);
+    private sealed record NodeChartPoint(string Label, double CpuUsagePercent, double MemoryUsagePercent);
+
+    private static readonly IReadOnlyList<FilterOption> HostTypeFilterOptions =
+    [
+        new("all", "All Hosts"),
+        new("docker", "Docker Nodes"),
+        new("windows", "Windows Agents")
+    ];
+
+    private static readonly IReadOnlyList<FilterOption> HealthFilterOptions =
+    [
+        new("all", "All Statuses"),
+        new("healthy", "Healthy Only"),
+        new("issues", "Issues Only")
+    ];
+
+    private static readonly IReadOnlyList<AutoRefreshOption> AutoRefreshOptions =
+    [
+        new(0, "Off"),
+        new(5, "Every 5s"),
+        new(10, "Every 10s"),
+        new(30, "Every 30s")
+    ];
+
+    private IReadOnlyList<AgentNodeSummary> FilteredAgents => overview.Agents
+        .Where(a => selectedHostType == "all" ||
+                    string.Equals(a.HostType, selectedHostType, StringComparison.OrdinalIgnoreCase))
+        .Where(a => selectedHealthFilter switch
+        {
+            "healthy" => a.IsHealthy,
+            "issues" => !a.IsHealthy,
+            _ => true
+        })
+        .Where(MatchesSearch)
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAgentsAsync(refreshLive: true, showErrorToast: true);
+        StartAutoRefreshLoop();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            var initialized = await TimeZoneService.InitializeAsync();
+            if (initialized)
+            {
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private async Task LoadAgentsAsync(bool refreshLive, bool showErrorToast)
+    {
+        if (isRefreshing)
+        {
+            return;
+        }
+
+        try
+        {
+            isRefreshing = true;
+            overview = await AgentsApi.GetOverviewAsync(refreshLive);
+            lastUpdatedAtUtc = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to load agent system utilization overview.");
+            if (showErrorToast)
+            {
+                NotificationService.Notify(new NotificationMessage
+                {
+                    Severity = NotificationSeverity.Error,
+                    Summary = "Agent Metrics Unavailable",
+                    Detail = ex.Message,
+                    Duration = 4000
+                });
+            }
+        }
+        finally
+        {
+            isInitialLoad = false;
+            isRefreshing = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void OnAutoRefreshChanged(int seconds)
+    {
+        autoRefreshSeconds = seconds;
+        StartAutoRefreshLoop();
+    }
+
+    private void StartAutoRefreshLoop()
+    {
+        StopAutoRefreshLoop();
+
+        if (autoRefreshSeconds <= 0)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        autoRefreshCts = cts;
+        var interval = TimeSpan.FromSeconds(autoRefreshSeconds);
+
+        autoRefreshTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var timer = new PeriodicTimer(interval);
+                while (await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                {
+                    await InvokeAsync(() => LoadAgentsAsync(refreshLive: true, showErrorToast: false)).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on disposal or interval change.
+            }
+            catch (Exception ex)
+            {
+                Logger.LogDebug(ex, "Agent auto-refresh loop exited unexpectedly.");
+            }
+        });
+    }
+
+    private void StopAutoRefreshLoop()
+    {
+        if (autoRefreshCts is not null)
+        {
+            try
+            {
+                autoRefreshCts.Cancel();
+            }
+            catch
+            {
+                // Ignore cancellation races
+            }
+
+            autoRefreshCts.Dispose();
+            autoRefreshCts = null;
+        }
+    }
+
+    private void ToggleDetails(string nodeId)
+    {
+        if (!expandedNodeIds.Add(nodeId))
+        {
+            expandedNodeIds.Remove(nodeId);
+        }
+    }
+
+    private bool MatchesSearch(AgentNodeSummary agent)
+    {
+        if (string.IsNullOrWhiteSpace(searchText))
+        {
+            return true;
+        }
+
+        var query = searchText.Trim();
+        return agent.NodeName.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || agent.NodeId.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || agent.InternalUrl.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || (agent.Metrics?.OsDescription?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+            || agent.ManagedServers.Any(s =>
+                s.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                s.ServerId.Contains(query, StringComparison.OrdinalIgnoreCase))
+            || agent.NodeLabels.Any(kvp =>
+                kvp.Key.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                kvp.Value.Contains(query, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<NodeChartPoint> BuildChartPoints(IReadOnlyList<AgentMetricSample> history)
+    {
+        var points = new List<NodeChartPoint>(history.Count);
+        for (var i = 0; i < history.Count; i++)
+        {
+            var sample = history[i];
+            points.Add(new NodeChartPoint(
+                i.ToString(CultureInfo.InvariantCulture),
+                Math.Round(sample.CpuUsagePercent, 1),
+                Math.Round(sample.MemoryUsagePercent, 1)));
+        }
+
+        return points;
+    }
+
+    private static string FormatBlank(object value) => string.Empty;
+
+    private static string GetHostTypeLabel(AgentNodeSummary agent)
+    {
+        if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Windows Agent";
+        }
+
+        return agent.IsManagerNode ? "Docker Manager" : "Docker Worker";
+    }
+
+    private static BadgeStyle GetHostBadgeStyle(AgentNodeSummary agent)
+    {
+        if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadgeStyle.Secondary;
+        }
+
+        return agent.IsManagerNode ? BadgeStyle.Primary : BadgeStyle.Info;
+    }
+
+    private static BadgeStyle GetHealthBadgeStyle(AgentNodeSummary agent)
+    {
+        if (agent.IsHealthy)
+        {
+            return BadgeStyle.Success;
+        }
+
+        return string.Equals(agent.HealthStatus, "Stale", StringComparison.OrdinalIgnoreCase)
+            ? BadgeStyle.Warning
+            : BadgeStyle.Danger;
+    }
+
+    private static string GetUtilizationBarClass(double percent) => percent switch
+    {
+        >= 85 => "agent-bar-danger",
+        >= 65 => "agent-bar-warning",
+        _ => "agent-bar-normal"
+    };
+
+    private static string GetUtilizationTextClass(double percent) => percent switch
+    {
+        >= 85 => "text-danger",
+        >= 65 => "text-warning",
+        _ => "text-primary"
+    };
+
+    private static string FormatBarWidth(double percent)
+    {
+        var clamped = Math.Clamp(percent, 0, 100);
+        return $"{clamped.ToString("F1", CultureInfo.InvariantCulture)}%";
+    }
+
+    internal static string FormatBytes(long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return "0 B";
+        }
+
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        var unitIndex = 0;
+
+        while (value >= 1024 && unitIndex < units.Length - 1)
+        {
+            value /= 1024;
+            unitIndex++;
+        }
+
+        return $"{value.ToString(unitIndex >= 3 ? "F1" : "F0", CultureInfo.InvariantCulture)} {units[unitIndex]}";
+    }
+
+    internal static string FormatUptime(long uptimeSeconds)
+    {
+        if (uptimeSeconds < 60)
+        {
+            return $"{uptimeSeconds}s";
+        }
+
+        var span = TimeSpan.FromSeconds(uptimeSeconds);
+        if (span.Days > 0)
+        {
+            return $"{span.Days}d {span.Hours}h {span.Minutes}m";
+        }
+
+        if (span.Hours > 0)
+        {
+            return $"{span.Hours}h {span.Minutes}m";
+        }
+
+        return $"{span.Minutes}m";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StopAutoRefreshLoop();
+        if (autoRefreshTask is not null)
+        {
+            try
+            {
+                await autoRefreshTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore task cleanup errors
+            }
+        }
+    }
+}

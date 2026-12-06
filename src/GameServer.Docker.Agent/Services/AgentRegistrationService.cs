@@ -1,9 +1,12 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 using GameServer.Docker.Agent.Configurations;
+using GameServer.Docker.Agent.Interfaces;
+using GameServer.Docker.Agent.Models;
 using GameServer.Docker.Constants;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Options;
+using System.Reflection;
 
 namespace GameServer.Docker.Agent.Services
 {
@@ -17,6 +20,8 @@ namespace GameServer.Docker.Agent.Services
         private readonly AgentDistributedConfigurationApplier _distributedConfigurationApplier;
         private readonly ILogger<AgentRegistrationService> _logger;
         private readonly IOptionsMonitor<AgentRegistrationOptions> _optionsMonitor;
+        private readonly IHostSystemMetricsService? _hostSystemMetricsService;
+        private readonly string _agentVersion;
         private HubConnection? _hubConnection;
         private string? _nodeId;
         private string? _nodeName;
@@ -29,12 +34,15 @@ namespace GameServer.Docker.Agent.Services
             IDockerClient dockerClient,
             AgentDistributedConfigurationApplier distributedConfigurationApplier,
             ILogger<AgentRegistrationService> logger,
-            IOptionsMonitor<AgentRegistrationOptions> optionsMonitor)
+            IOptionsMonitor<AgentRegistrationOptions> optionsMonitor,
+            IHostSystemMetricsService? hostSystemMetricsService = null)
         {
             _dockerClient = dockerClient;
             _distributedConfigurationApplier = distributedConfigurationApplier;
             _logger = logger;
             _optionsMonitor = optionsMonitor;
+            _hostSystemMetricsService = hostSystemMetricsService;
+            _agentVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.0.1";
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -400,7 +408,8 @@ namespace GameServer.Docker.Agent.Services
                 Capabilities = capabilities,
                 RegisteredAt = DateTime.UtcNow,
                 IsManagerNode = _isManagerNode,
-                NodeLabels = _nodeLabels
+                NodeLabels = _nodeLabels,
+                AgentVersion = _agentVersion
             };
 
             await _hubConnection!.InvokeAsync("RegisterAgent", registration);
@@ -519,11 +528,25 @@ namespace GameServer.Docker.Agent.Services
                     return;
                 }
 
+                HostSystemMetrics? systemMetrics = null;
+                if (_hostSystemMetricsService is not null)
+                {
+                    try
+                    {
+                        systemMetrics = await _hostSystemMetricsService.GetMetricsAsync(cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogDebug(ex, "Failed to collect host system metrics for heartbeat.");
+                    }
+                }
+
                 var heartbeat = new
                 {
                     NodeId = _nodeId,
                     Health = "healthy",
-                    Timestamp = DateTime.UtcNow
+                    Timestamp = DateTime.UtcNow,
+                    SystemMetrics = systemMetrics
                 };
 
                 await _hubConnection.InvokeAsync("SendHeartbeat", heartbeat, cancellationToken);

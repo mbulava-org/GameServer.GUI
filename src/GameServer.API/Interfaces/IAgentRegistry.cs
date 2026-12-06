@@ -82,5 +82,15 @@ namespace GameServer.API.Interfaces
         /// Get a healthy manager agent (for service operations)
         /// </summary>
         NodeAgentEndpoint? GetHealthyManagerAgent();
+
+        /// <summary>
+        /// Record a fresh host system utilization snapshot for a registered agent node.
+        /// </summary>
+        void RecordAgentMetrics(string nodeId, AgentSystemMetrics metrics);
+
+        /// <summary>
+        /// Get the recent in-memory host utilization history samples for a node.
+        /// </summary>
+        IReadOnlyList<AgentSystemMetricSample> GetAgentMetricsHistory(string nodeId);
     }
 }
