@@ -321,11 +321,35 @@ public sealed class ContainerAttachAggregator : IContainerAttachAggregator, IAsy
                 using var scope = _serviceProvider.CreateScope();
                 var discovery = scope.ServiceProvider.GetRequiredService<INodeAgentDiscovery>();
 
-                var agent = await discovery.GetAgentForContainerAsync(_containerId).ConfigureAwait(false);
+                var agent = await discovery.GetAgentForContainerAsync(_containerId).ConfigureAwait(false)
+                    ?? await discovery.GetAgentForServerAsync(_containerId).ConfigureAwait(false);
                 if (agent is null)
                 {
                     _logger.LogWarning("Cannot attach: no agent for container {ContainerId}", _containerId);
                     BroadcastError("No agent available for container");
+                    return;
+                }
+
+                // Windows agents stream server logs over SignalR (/hubs/nodeagent) rather than Docker /containers/{id}/attach/ws
+                if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nodeAgentClient = scope.ServiceProvider.GetRequiredService<NodeAgentClient>();
+                    _logger.LogInformation(
+                        "Streaming Windows server console output for {ServerId} via agent {AgentUrl}",
+                        _containerId, agent.InternalUrl);
+
+                    await foreach (var line in nodeAgentClient.StreamContainerLogsAsync(
+                        agent.InternalUrl,
+                        _containerId,
+                        follow: true,
+                        tailLines: 1000,
+                        timestamps: true,
+                        cancellationToken).ConfigureAwait(false))
+                    {
+                        var formatted = line.EndsWith('\n') ? line : line + "\r\n";
+                        BroadcastOutput(formatted);
+                    }
+
                     return;
                 }
 

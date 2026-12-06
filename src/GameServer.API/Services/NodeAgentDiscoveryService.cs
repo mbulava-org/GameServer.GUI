@@ -696,7 +696,8 @@ namespace GameServer.API.Services
         {
             _logger.LogDebug("Fetching container logs for {ContainerId} (tail: {TailLines})", containerId, tailLines);
             
-            var agent = await GetAgentForContainerAsync(containerId);
+            var agent = await GetAgentForContainerAsync(containerId)
+                ?? await GetAgentForServerAsync(containerId);
             if (agent == null)
             {
                 _logger.LogWarning("Cannot fetch logs for container {ContainerId}: no agent available", containerId);
@@ -706,7 +707,10 @@ namespace GameServer.API.Services
             try
             {
                 var httpClient = GetOrCreateHttpClientForAgent(agent.InternalUrl);
-                var url = $"{agent.InternalUrl}/containers/{containerId}/logs?tail={tailLines}";
+                var baseUrl = agent.InternalUrl.TrimEnd('/');
+                var url = string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase)
+                    ? $"{baseUrl}/api/servers/{Uri.EscapeDataString(containerId)}/logs?tail={tailLines}"
+                    : $"{baseUrl}/containers/{containerId}/logs?tail={tailLines}";
                 _logger.LogDebug("Fetching logs from agent: GET {Url}", url);
 
                 var stopwatch = System.Diagnostics.Stopwatch.StartNew();

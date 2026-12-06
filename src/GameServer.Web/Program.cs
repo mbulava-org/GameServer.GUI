@@ -192,6 +192,7 @@ namespace GameServer.Web
                 // Map static assets (for .NET 10+ optimizations)
                 app.MapStaticAssets();
                 
+                app.MapMethods("/", ["HEAD"], () => Results.Ok()).AllowAnonymous();
                 app.MapRazorComponents<App>()
                     .AddInteractiveServerRenderMode();
 
