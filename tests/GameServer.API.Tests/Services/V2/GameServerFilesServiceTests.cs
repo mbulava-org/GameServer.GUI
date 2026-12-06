@@ -292,4 +292,63 @@ public class GameServerFilesServiceTests
         Assert.Equal("server properties.txt", item.Name);
         Assert.Equal("display name = Viking Clan", text);
     }
+
+    [Fact]
+    public async Task ListFilesAsync_WhenWindowsServerHasMappedSavesVolume_PassesRootPathToWindowsAgent()
+    {
+        const string serverId = "aska-saves-01";
+        const string expectedSaveDir = @"%USERPROFILE%\AppData\LocalLow\Sand Sailor Studio\Aska\data\server";
+
+        var winAgent = new NodeAgentEndpoint
+        {
+            NodeId = "win-node",
+            InternalUrl = "http://win-host:5180",
+            HostType = "windows",
+            IsHealthy = true
+        };
+
+        _nodeAgentDiscoveryMock.Setup(d => d.GetAgentForServerAsync(serverId))
+            .ReturnsAsync(winAgent);
+
+        _gameServerRepoMock.Setup(r => r.GetByServerIdAsync(serverId))
+            .ReturnsAsync(new GameServer.API.Models.V2.GameServer
+            {
+                ServerId = serverId,
+                Name = "ASKA Saves Test",
+                Volumes =
+                [
+                    new GameServerVolume
+                    {
+                        ContainerPath = "/saves",
+                        Usage = "saves",
+                        MountType = WindowsServerVolumeResolver.WindowsPathMountType,
+                        VolumeName = expectedSaveDir,
+                        IsProvisioned = true
+                    }
+                ]
+            });
+
+        string? capturedUri = null;
+        _httpHandlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.Is<HttpRequestMessage>(req => req.Method == HttpMethod.Get),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((req, _) => capturedUri = req.RequestUri?.AbsoluteUri)
+            .ReturnsAsync(new HttpResponseMessage
+            {
+                StatusCode = HttpStatusCode.OK,
+                Content = new StringContent("[{\"name\":\"savegame_12345\",\"relativePath\":\"savegame_12345\",\"isDirectory\":true,\"sizeBytes\":0}]", System.Text.Encoding.UTF8, "application/json")
+            });
+
+        var listResult = await _service.ListFilesAsync(serverId, "/saves");
+
+        Assert.NotNull(capturedUri);
+        Assert.Contains("subPath=&rootPath=", capturedUri);
+        Assert.Contains(Uri.EscapeDataString(expectedSaveDir), capturedUri);
+
+        var item = Assert.Single(listResult.Items);
+        Assert.Equal("savegame_12345", item.Name);
+        Assert.True(item.IsDirectory);
+    }
 }

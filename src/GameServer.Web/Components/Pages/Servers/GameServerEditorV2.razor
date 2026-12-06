@@ -197,46 +197,75 @@
                 }
 
                 <RadzenCard class="mb-3">
-                    <h5 class="mb-3">Volume Mounts</h5>
-                    <p class="small text-muted mb-2">Each volume defined on the GameType revision is listed below. Select a mount type for each volume.</p>
-                    @if (CurrentRevisionVolumes.Any())
+                    @if (IsSelectedWindowsGameType)
                     {
-                        @foreach (var volume in CurrentRevisionVolumes)
+                        <h5 class="mb-3">Windows Storage Directories</h5>
+                        <p class="small text-muted mb-2">
+                            Windows Agent servers do not use Docker mount types. Directories below are derived from this server's <strong>Storage</strong> settings and exposed in the File Manager.
+                        </p>
+                        @if (validationResult?.ResolvedVolumes.Any() == true)
                         {
-                            <div class="border rounded p-2 mb-2">
-                                <div class="fw-semibold mb-1"><code>@volume.Source</code></div>
-                                @if (!string.IsNullOrWhiteSpace(volume.Description))
-                                {
-                                    <div class="small text-muted mb-1">@volume.Description</div>
-                                }
-                                <div class="small text-muted mb-1">Usage: @volume.Usage · @(volume.ReadOnly ? "read-only" : "read/write")</div>
-                                @{
-                                    var generatedName = ComputeVolumeName(volume);
-                                }
-                                @if (!string.IsNullOrWhiteSpace(generatedName))
-                                {
-                                    <div class="small mb-1"><strong>Volume Name:</strong> <code>@generatedName</code></div>
-                                }
-                                <RadzenFormField Text="Mount Type" Variant="Variant.Outlined" class="w-100">
-                                    <RadzenDropDown TValue="string"
-                                                    Value="@GetVolumeMountType(volume)"
-                                                    ValueChanged="@(value => SetVolumeMountType(volume, value))"
-                                                    Data="@mountTypeOptions"
-                                                    TextProperty="DisplayName"
-                                                    ValueProperty="Key"
-                                                    class="w-100"
-                                                    Disabled="@IsMountTypeSelectionLocked(volume)" />
-                                </RadzenFormField>
-                                @if (IsMountTypeSelectionLocked(volume))
-                                {
-                                    <div class="small text-muted">Mount type is locked because this GameType volume already has default mount configuration.</div>
-                                }
-                            </div>
+                            @foreach (var volume in validationResult.ResolvedVolumes)
+                            {
+                                <div class="border rounded p-2 mb-2">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <code>@volume.ContainerPath</code>
+                                        <RadzenBadge BadgeStyle="BadgeStyle.Info" Text="@volume.Usage" Variant="Variant.Outlined" />
+                                    </div>
+                                    <div class="small text-muted text-break">
+                                        <strong>Windows Path:</strong> <code>@(string.IsNullOrWhiteSpace(volume.VolumeName) ? "{InstanceRoot}" : volume.VolumeName)</code>
+                                    </div>
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <p class="text-muted small mb-0">Storage directories will appear here once validation completes.</p>
                         }
                     }
                     else
                     {
-                        <p class="text-muted mb-0">No volumes defined on the selected revision.</p>
+                        <h5 class="mb-3">Volume Mounts</h5>
+                        <p class="small text-muted mb-2">Each volume defined on the GameType revision is listed below. Select a mount type for each volume.</p>
+                        @if (CurrentRevisionVolumes.Any())
+                        {
+                            @foreach (var volume in CurrentRevisionVolumes)
+                            {
+                                <div class="border rounded p-2 mb-2">
+                                    <div class="fw-semibold mb-1"><code>@volume.Source</code></div>
+                                    @if (!string.IsNullOrWhiteSpace(volume.Description))
+                                    {
+                                        <div class="small text-muted mb-1">@volume.Description</div>
+                                    }
+                                    <div class="small text-muted mb-1">Usage: @volume.Usage · @(volume.ReadOnly ? "read-only" : "read/write")</div>
+                                    @{
+                                        var generatedName = ComputeVolumeName(volume);
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(generatedName))
+                                    {
+                                        <div class="small mb-1"><strong>Volume Name:</strong> <code>@generatedName</code></div>
+                                    }
+                                    <RadzenFormField Text="Mount Type" Variant="Variant.Outlined" class="w-100">
+                                        <RadzenDropDown TValue="string"
+                                                        Value="@GetVolumeMountType(volume)"
+                                                        ValueChanged="@(value => SetVolumeMountType(volume, value))"
+                                                        Data="@mountTypeOptions"
+                                                        TextProperty="DisplayName"
+                                                        ValueProperty="Key"
+                                                        class="w-100"
+                                                        Disabled="@IsMountTypeSelectionLocked(volume)" />
+                                    </RadzenFormField>
+                                    @if (IsMountTypeSelectionLocked(volume))
+                                    {
+                                        <div class="small text-muted">Mount type is locked because this GameType volume already has default mount configuration.</div>
+                                    }
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <p class="text-muted mb-0">No volumes defined on the selected revision.</p>
+                        }
                     }
                 </RadzenCard>
 
@@ -394,9 +423,19 @@
                                                     @foreach (var volume in validationResult.ResolvedVolumes)
                                                     {
                                                         <li>
-                                                            <strong>@volume.VolumeName</strong>:
-                                                            <code>@volume.ContainerPath</code> &rarr; <code>@volume.Source</code>
-                                                            <span class="text-muted small"> — @volume.MountType · @volume.Usage</span>
+                                                            @if (string.Equals(volume.MountType, "windows-path", StringComparison.OrdinalIgnoreCase))
+                                                            {
+                                                                <code>@volume.ContainerPath</code>
+                                                                <span> &rarr; </span>
+                                                                <code>@volume.VolumeName</code>
+                                                                <span class="text-muted small"> — @volume.Usage (Windows Path)</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <strong>@volume.VolumeName</strong><span>:</span>
+                                                                <code>@volume.ContainerPath</code><span> &rarr; </span><code>@volume.Source</code>
+                                                                <span class="text-muted small"> — @volume.MountType · @volume.Usage</span>
+                                                            }
                                                         </li>
                                                     }
                                                 </ul>
@@ -569,6 +608,9 @@
     // populated below to allow granular "Specific Users" selection.
     private bool CanConfigureSettingAccessPolicy => currentUser is not null;
     private bool IsAdminUser => string.Equals(currentUser?.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsSelectedWindowsGameType =>
+        string.Equals(selectedGameType?.Type, "windows", StringComparison.OrdinalIgnoreCase);
 
     private IReadOnlyList<GameTypeSettingDefinition> CurrentSettingDefinitions =>
         selectedGameType?.Revisions.FirstOrDefault(revision => revision.Id == draft.GameTypeRevisionId)?.SettingDefinitions

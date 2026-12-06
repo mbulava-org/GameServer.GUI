@@ -309,8 +309,25 @@
         public bool IsDirectory { get; set; }
     }
 
-    private string CurrentVolumeInfo =>
-        Volumes?.FirstOrDefault(v => v.ContainerPath == selectedVolumePath)?.Usage ?? "Volume";
+    private string CurrentVolumeInfo
+    {
+        get
+        {
+            var vol = Volumes?.FirstOrDefault(v => v.ContainerPath == selectedVolumePath);
+            if (vol is null)
+            {
+                return "Volume";
+            }
+
+            if (string.Equals(vol.MountType, "windows-path", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(vol.VolumeName))
+            {
+                return $"{vol.Usage} · {vol.VolumeName}";
+            }
+
+            return string.IsNullOrWhiteSpace(vol.Usage) ? "Volume" : vol.Usage;
+        }
+    }
 
     private int TotalPages => Math.Max(1, (int)Math.Ceiling(totalFileCount / (double)pageSize));
 

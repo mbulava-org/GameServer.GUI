@@ -70,6 +70,10 @@ public class SteamCmdController : ControllerBase
 
                 request.InstallDirectory = resolvedDir;
             }
+            else if (!string.IsNullOrWhiteSpace(request.InstallDirectory))
+            {
+                request.InstallDirectory = Environment.ExpandEnvironmentVariables(request.InstallDirectory.Trim());
+            }
 
             _logger.LogInformation("Received SteamCMD install request for App {AppId}", request.AppId);
             var result = await _steamCmdService.InstallOrUpdateAppAsync(request, null, cancellationToken).ConfigureAwait(false);

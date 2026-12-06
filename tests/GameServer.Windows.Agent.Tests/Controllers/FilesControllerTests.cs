@@ -185,4 +185,34 @@ public class FilesControllerTests
 
         Assert.IsType<BadRequestObjectResult>(result);
     }
+
+    [Fact]
+    public async Task ListAndWriteServerFile_WithExplicitRootPath_ResolvesInsideProvidedRoot()
+    {
+        var customRoot = Path.Combine(Path.GetTempPath(), $"win-agent-saves-{Guid.NewGuid():N}");
+        var expectedPath = Path.GetFullPath(Path.Combine(customRoot, "savegame_abc", "meta.dat"));
+
+        _fileManagerMock.Setup(m => m.ListFiles(Path.GetFullPath(customRoot), null))
+            .Returns([new FileNode { Name = "savegame_abc", RelativePath = "savegame_abc", IsDirectory = true }]);
+        _fileManagerMock.Setup(m => m.WriteTextFileAsync(expectedPath, "ok", It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var listResult = _controller.ListServerFiles("aska-01", subPath: null, rootPath: customRoot);
+        var writeResult = await _controller.WriteServerFile("aska-01", "savegame_abc/meta.dat", new FilesController.FileContentRequest { Content = "ok" }, CancellationToken.None, rootPath: customRoot);
+
+        var okList = Assert.IsType<OkObjectResult>(listResult.Result);
+        var nodes = Assert.IsAssignableFrom<IReadOnlyList<FileNode>>(okList.Value);
+        Assert.Single(nodes);
+        Assert.IsType<OkObjectResult>(writeResult);
+    }
+
+    [Fact]
+    public async Task WriteServerFile_WithExplicitRootPathAndTraversal_ReturnsBadRequest()
+    {
+        var customRoot = Path.Combine(Path.GetTempPath(), $"win-agent-saves-{Guid.NewGuid():N}");
+
+        var result = await _controller.WriteServerFile("aska-01", "../escape.txt", new FilesController.FileContentRequest { Content = "x" }, CancellationToken.None, rootPath: customRoot);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+    }
 }

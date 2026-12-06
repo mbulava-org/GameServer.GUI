@@ -399,6 +399,148 @@ public class WindowsServerLaunchPlannerTests
         Assert.Contains(result.Issues, i => i.Code == "WindowsHostTcpPortWillRemap" && !i.IsBlocking);
     }
 
+    [Fact]
+    public void ResolveVolumes_ForAskaWithDefaultSettings_DerivesWindowsPathVolumesWithoutDockerMountTypes()
+    {
+        var (server, gameType, revision, effectiveSettings) = CreateAskaFixture();
+
+        var volumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings);
+
+        Assert.Equal(3, volumes.Count);
+        Assert.All(volumes, v =>
+        {
+            Assert.Equal(WindowsServerVolumeResolver.WindowsPathMountType, v.MountType);
+            Assert.True(v.IsProvisioned);
+        });
+
+        Assert.Contains(volumes, v => v.ContainerPath == "/server" && v.Usage == "server" && v.VolumeName == WindowsServerVolumeResolver.InstanceRootToken);
+        Assert.Contains(volumes, v => v.ContainerPath == "/saves" && v.Usage == "saves" && v.VolumeName == WindowsServerVolumeResolver.AskaDefaultSaveDirectory);
+        Assert.Contains(volumes, v => v.ContainerPath == "/presets" && v.Usage == "config" && v.VolumeName == WindowsServerVolumeResolver.AskaDefaultPresetsDirectory);
+    }
+
+    [Fact]
+    public void ResolveVolumes_AndLaunchPlan_ForAskaWithCustomPaths_ExposesConfigVolumeAndAppliesCustomPaths()
+    {
+        var (server, gameType, revision, effectiveSettings) = CreateAskaFixture();
+        effectiveSettings[WindowsServerVolumeResolver.InstallDirectorySettingKey] = @"D:\GameServers\aska-01";
+        effectiveSettings[WindowsServerVolumeResolver.AskaPropertiesPathSettingKey] = @"D:\Configs\aska-01\server properties.txt";
+        effectiveSettings[WindowsServerVolumeResolver.AskaSaveDirectorySettingKey] = @"D:\Saves\aska-01";
+        effectiveSettings[WindowsServerVolumeResolver.AskaPresetsDirectorySettingKey] = @"D:\Presets\aska-01";
+
+        var volumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings);
+
+        Assert.Equal(4, volumes.Count);
+        Assert.Contains(volumes, v => v.ContainerPath == "/server" && v.VolumeName == @"D:\GameServers\aska-01");
+        Assert.Contains(volumes, v => v.ContainerPath == "/config" && v.VolumeName == @"D:\Configs\aska-01");
+        Assert.Contains(volumes, v => v.ContainerPath == "/saves" && v.VolumeName == @"D:\Saves\aska-01");
+        Assert.Contains(volumes, v => v.ContainerPath == "/presets" && v.VolumeName == @"D:\Presets\aska-01");
+
+        var plan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+        Assert.Equal(@"D:\GameServers\aska-01", plan.SteamInstallRequest!.InstallDirectory);
+        Assert.Equal(@"D:\GameServers\aska-01", plan.StartRequest.InstallDirectory);
+        Assert.Equal(@"D:\GameServers\aska-01", plan.StartRequest.WorkingDirectory);
+        Assert.Equal("-propertiesPath \"D:\\Configs\\aska-01\\server properties.txt\"", plan.StartRequest.Arguments);
+
+        var propsFile = Assert.Single(plan.GeneratedConfigFiles);
+        Assert.Equal("server properties.txt", propsFile.SubPath);
+        Assert.Equal(@"D:\Configs\aska-01", propsFile.RootPath);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_ForAskaWindowsServer_DoesNotUseDockerMountTypesAndReturnsSettingDerivedVolumes()
+    {
+        var (_, gameType, revision, _) = CreateAskaFixture();
+        revision = revision with
+        {
+            SettingDefinitions =
+            [
+                .. revision.SettingDefinitions,
+                new GameTypeSettingDefinition { SettingKey = "ASKA_AUTHENTICATION_TOKEN", DefaultValue = "" },
+                new GameTypeSettingDefinition { SettingKey = WindowsServerVolumeResolver.AskaSaveDirectorySettingKey, DefaultValue = WindowsServerVolumeResolver.AskaDefaultSaveDirectory }
+            ]
+        };
+        gameType = gameType with { Revisions = [revision] };
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var volumeResolver = new Mock<IVolumeSetupResolver>(MockBehavior.Strict);
+        var mountRepo = new Mock<IMountTypeConfigRepository>(MockBehavior.Strict);
+
+        var swarmPortService = new Mock<ISwarmPortAvailabilityService>();
+        swarmPortService.Setup(s => s.GetOccupiedSwarmPortKeysAsync("aska-01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        var validator = new GameServerValidationService(
+            gameTypeRepo.Object,
+            serviceOps.Object,
+            new PortAllocation { StartPort = 1024, EndPort = 65535 },
+            volumeResolver.Object,
+            mountRepo.Object,
+            swarmPortAvailabilityService: swarmPortService.Object);
+
+        var result = await validator.ValidateAsync(new SaveGameServerRequestDto
+        {
+            ServerId = "aska-01",
+            Name = "Viking Clan Server",
+            GameTypeRevisionId = revision.Id,
+            ServiceName = "aska-01",
+            Settings =
+            [
+                new GameServerSettingDto { SettingKey = "ASKA_AUTHENTICATION_TOKEN", Value = "GSLT-TEST-TOKEN" }
+            ]
+        });
+
+        Assert.True(result.IsValid);
+        Assert.Equal(3, result.ResolvedVolumes.Count);
+        Assert.Contains(result.ResolvedVolumes, v => v.ContainerPath == "/server" && v.MountType == "windows-path");
+        Assert.Contains(result.ResolvedVolumes, v => v.ContainerPath == "/saves" && v.VolumeName == WindowsServerVolumeResolver.AskaDefaultSaveDirectory);
+        volumeResolver.VerifyNoOtherCalls();
+        mountRepo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task DeployAsync_ForAskaWindowsServer_PersistsSettingDerivedWindowsVolumes()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Revisions = [revision] };
+
+        GameServerModel? savedServer = null;
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>()))
+            .Callback<GameServerModel>(s => savedServer = s)
+            .ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync((NodeAgentEndpoint?)null);
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([
+            new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true }
+        ]);
+
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.InstallOrUpdateSteamAppAsync("http://win-host:5180", It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winOps.Setup(o => o.WriteServerFileAsync("http://win-host:5180", "aska-01", "server properties.txt", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        winOps.Setup(o => o.StartServerAsync("http://win-host:5180", It.IsAny<WindowsStartServerRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "aska-01", Status = "Running", ProcessId = 999 });
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var deploymentService = CreateDeploymentService(serverRepo.Object, gameTypeRepo.Object, serviceOps.Object, winOps.Object, discovery.Object);
+
+        await deploymentService.DeployAsync("aska-01");
+
+        Assert.NotNull(savedServer);
+        Assert.Equal(3, savedServer!.Volumes.Count);
+        Assert.All(savedServer.Volumes, v => Assert.Equal("windows-path", v.MountType));
+        Assert.Contains(savedServer.Volumes, v => v.ContainerPath == "/saves" && v.VolumeName == WindowsServerVolumeResolver.AskaDefaultSaveDirectory);
+    }
+
     private static GameServerDeploymentService CreateDeploymentService(
         IGameServerRepository serverRepo,
         IGameTypeRepository gameTypeRepo,

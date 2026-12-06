@@ -148,38 +148,40 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// List files and directories inside a server's managed instance directory.
+    /// List files and directories inside a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpGet("servers/{serverId}")]
     public ActionResult<IReadOnlyList<FileNode>> ListServerFiles(
         string serverId,
-        [FromQuery] string? subPath = null)
+        [FromQuery] string? subPath = null,
+        [FromQuery] string? rootPath = null)
     {
-        if (!TryResolveServerPath(serverId, subPath, out var serverRoot, out _, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out var effectiveRoot, out _, out var error))
         {
             return BadRequest(new { error });
         }
 
         var normalizedSub = NormalizeRelativeSubPath(subPath);
-        var files = _fileManager.ListFiles(serverRoot, string.IsNullOrEmpty(normalizedSub) ? null : normalizedSub);
+        var files = _fileManager.ListFiles(effectiveRoot, string.IsNullOrEmpty(normalizedSub) ? null : normalizedSub);
         return Ok(files);
     }
 
     /// <summary>
-    /// Read a text file inside a server's managed instance directory.
+    /// Read a text file inside a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpGet("servers/{serverId}/content")]
     public async Task<IActionResult> ReadServerFile(
         string serverId,
         [FromQuery] string subPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromQuery] string? rootPath = null)
     {
         if (string.IsNullOrWhiteSpace(subPath))
         {
             return BadRequest(new { error = "subPath is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out _, out var fullPath, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out _, out var fullPath, out var error))
         {
             return BadRequest(new { error });
         }
@@ -201,7 +203,7 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// Write or overwrite a text file inside a server's managed instance directory.
+    /// Write or overwrite a text file inside a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpPut("servers/{serverId}/content")]
     [HttpPost("servers/{serverId}/content")]
@@ -209,14 +211,15 @@ public class FilesController : ControllerBase
         string serverId,
         [FromQuery] string subPath,
         [FromBody] FileContentRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromQuery] string? rootPath = null)
     {
         if (string.IsNullOrWhiteSpace(subPath))
         {
             return BadRequest(new { error = "subPath is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out _, out var fullPath, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out _, out var fullPath, out var error))
         {
             return BadRequest(new { error });
         }
@@ -234,19 +237,20 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// Download a file stream from a server's managed instance directory.
+    /// Download a file stream from a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpGet("servers/{serverId}/download")]
     public IActionResult DownloadServerFile(
         string serverId,
-        [FromQuery] string subPath)
+        [FromQuery] string subPath,
+        [FromQuery] string? rootPath = null)
     {
         if (string.IsNullOrWhiteSpace(subPath))
         {
             return BadRequest(new { error = "subPath is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out _, out var fullPath, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out _, out var fullPath, out var error))
         {
             return BadRequest(new { error });
         }
@@ -261,21 +265,22 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// Upload a file into a server's managed instance directory.
+    /// Upload a file into a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpPost("servers/{serverId}/upload")]
     public async Task<IActionResult> UploadServerFile(
         string serverId,
         [FromQuery] string? subPath,
         IFormFile file,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromQuery] string? rootPath = null)
     {
         if (file is null || string.IsNullOrWhiteSpace(file.FileName))
         {
             return BadRequest(new { error = "File is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out _, out var targetDir, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out _, out var targetDir, out var error))
         {
             return BadRequest(new { error });
         }
@@ -296,19 +301,20 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// Create a directory inside a server's managed instance directory.
+    /// Create a directory inside a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpPost("servers/{serverId}/directory")]
     public IActionResult CreateServerDirectory(
         string serverId,
-        [FromQuery] string subPath)
+        [FromQuery] string subPath,
+        [FromQuery] string? rootPath = null)
     {
         if (string.IsNullOrWhiteSpace(subPath))
         {
             return BadRequest(new { error = "subPath is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out _, out var fullPath, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out _, out var fullPath, out var error))
         {
             return BadRequest(new { error });
         }
@@ -318,26 +324,27 @@ public class FilesController : ControllerBase
     }
 
     /// <summary>
-    /// Delete a file or directory inside a server's managed instance directory.
+    /// Delete a file or directory inside a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpDelete("servers/{serverId}")]
     public IActionResult DeleteServerPath(
         string serverId,
         [FromQuery] string subPath,
-        [FromQuery] bool recursive = false)
+        [FromQuery] bool recursive = false,
+        [FromQuery] string? rootPath = null)
     {
         if (string.IsNullOrWhiteSpace(subPath))
         {
             return BadRequest(new { error = "subPath is required." });
         }
 
-        if (!TryResolveServerPath(serverId, subPath, out var serverRoot, out var fullPath, out var error))
+        if (!TryResolveServerPath(serverId, subPath, rootPath, out var effectiveRoot, out var fullPath, out var error))
         {
             return BadRequest(new { error });
         }
 
         if (string.Equals(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-            serverRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            effectiveRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
             StringComparison.OrdinalIgnoreCase))
         {
             return BadRequest(new { error = "Cannot delete the server root directory." });
@@ -361,11 +368,12 @@ public class FilesController : ControllerBase
     private bool TryResolveServerPath(
         string serverId,
         string? subPath,
-        out string serverRoot,
+        string? rootPath,
+        out string effectiveRoot,
         out string fullPath,
         out string? error)
     {
-        serverRoot = string.Empty;
+        effectiveRoot = string.Empty;
         fullPath = string.Empty;
         error = null;
 
@@ -381,21 +389,55 @@ public class FilesController : ControllerBase
 
         var baseDir = Path.GetFullPath(_storageOptions.BaseInstancesDirectory);
         var normalizedBase = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        serverRoot = Path.GetFullPath(Path.Combine(baseDir, serverId));
-        if (!serverRoot.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))
+        var defaultServerRoot = Path.GetFullPath(Path.Combine(baseDir, serverId));
+        if (!defaultServerRoot.StartsWith(normalizedBase, StringComparison.OrdinalIgnoreCase))
         {
             error = "Invalid server directory.";
             return false;
         }
 
+        if (string.IsNullOrWhiteSpace(rootPath) ||
+            string.Equals(rootPath.Trim(), "{InstanceRoot}", StringComparison.OrdinalIgnoreCase))
+        {
+            effectiveRoot = defaultServerRoot;
+        }
+        else
+        {
+            var expandedRoot = ExpandPathEnvironmentVariables(rootPath.Trim());
+            if (expandedRoot.Contains("..", StringComparison.Ordinal))
+            {
+                error = "Invalid rootPath.";
+                return false;
+            }
+
+            if (Path.IsPathRooted(expandedRoot))
+            {
+                effectiveRoot = Path.GetFullPath(expandedRoot);
+            }
+            else
+            {
+                var normalizedRelRoot = NormalizeRelativeSubPath(expandedRoot);
+                effectiveRoot = Path.GetFullPath(Path.Combine(defaultServerRoot, normalizedRelRoot));
+                var normalizedDefaultRoot = defaultServerRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var staysInServerRoot = string.Equals(effectiveRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedDefaultRoot, StringComparison.OrdinalIgnoreCase)
+                    || effectiveRoot.StartsWith(normalizedDefaultRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+                if (!staysInServerRoot)
+                {
+                    error = "Relative rootPath escapes server directory.";
+                    return false;
+                }
+            }
+        }
+
         var normalizedSub = NormalizeRelativeSubPath(subPath);
         fullPath = string.IsNullOrEmpty(normalizedSub)
-            ? serverRoot
-            : Path.GetFullPath(Path.Combine(serverRoot, normalizedSub));
+            ? effectiveRoot
+            : Path.GetFullPath(Path.Combine(effectiveRoot, normalizedSub));
 
-        var normalizedServerRoot = serverRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var isRootOrChild = string.Equals(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedServerRoot, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(normalizedServerRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        var normalizedEffectiveRoot = effectiveRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var isRootOrChild = string.Equals(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), normalizedEffectiveRoot, StringComparison.OrdinalIgnoreCase)
+            || fullPath.StartsWith(normalizedEffectiveRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
         if (!isRootOrChild)
         {
@@ -404,6 +446,28 @@ public class FilesController : ControllerBase
         }
 
         return true;
+    }
+
+    private static string ExpandPathEnvironmentVariables(string path)
+    {
+        var expanded = Environment.ExpandEnvironmentVariables(path);
+
+        // On non-Windows environments (e.g. Linux CI tests), expand %USERPROFILE% to UserProfile cleanly.
+        if (expanded.Contains("%USERPROFILE%", StringComparison.OrdinalIgnoreCase))
+        {
+            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userProfile))
+            {
+                expanded = expanded.Replace("%USERPROFILE%", userProfile, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            expanded = expanded.Replace('\\', Path.DirectorySeparatorChar);
+        }
+
+        return expanded;
     }
 
     private static string NormalizeRelativeSubPath(string? subPath)

@@ -215,6 +215,7 @@
                     <RadzenTabsItem Text="Volumes">
                         <div class="p-4">
                             <GameTypeRevisionVolumesEditor Volumes="revisionVolumes"
+                                                           IsWindowsType="@IsWindowsType()"
                                                            VolumeUsageOptions="volumeUsageOptions"
                                                            MountTypeOptions="mountTypeOptions"
                                                            NumericVariableOptions="@GetVolumeNumericVariableOptions()"
@@ -361,6 +362,11 @@
     private bool IsDockerType()
     {
         return string.Equals(gameTypeType, "docker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsWindowsType()
+    {
+        return string.Equals(gameTypeType, "windows", StringComparison.OrdinalIgnoreCase);
     }
 
     private GameTypeRevision? FindRevisionByIdentity(string imageReference, string? versionTag)
@@ -2036,7 +2042,7 @@
             warnings.Add("Revision notes are empty; consider recording what changed in this draft.");
         }
 
-        if (revisionVolumes.Count == 0)
+        if (!IsWindowsType() && revisionVolumes.Count == 0)
         {
             warnings.Add("No volumes are defined in this draft. That can be valid, but most dedicated servers persist at least one path.");
         }

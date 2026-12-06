@@ -81,4 +81,21 @@ public sealed class GameTypeRevisionVolumesEditorTests : BunitContext
         Assert.Single(volumes);
         Assert.True(draftChanged);
     }
+
+    [Fact]
+    public void VolumesEditor_WhenWindowsType_HidesDockerMountControlsAndShowsSettingsGuidance()
+    {
+        var cut = Render<GameTypeRevisionVolumesEditor>(parameters => parameters
+            .Add(p => p.IsWindowsType, true)
+            .Add(p => p.Volumes, [])
+            .Add(p => p.MountTypeOptions, [new VolumeMountTypeOption { Key = "volume", DisplayName = "Docker Volume" }]));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("Windows Storage Paths", cut.Markup);
+            Assert.Contains("No Docker volume mounts are mapped for Windows servers.", cut.Markup);
+            Assert.Contains("ASKA_SAVE_DIRECTORY", cut.Markup);
+            Assert.DoesNotContain("Add Volume", cut.Markup);
+        });
+    }
 }

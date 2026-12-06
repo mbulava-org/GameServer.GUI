@@ -3,13 +3,50 @@
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
-        <h5 class="mb-1">Volume Definitions</h5>
-        <small class="text-muted">Define the container paths that should be persisted. When a server is deployed, the binding layout (NFS/Local) is configured at the server level.</small>
+        <h5 class="mb-1">@(IsWindowsType ? "Windows Storage Paths" : "Volume Definitions")</h5>
+        @if (IsWindowsType)
+        {
+            <small class="text-muted">Windows Agent servers do not use Docker mount types. Server, config, and save directories are configured as GameServer Settings and exposed automatically in the File Manager.</small>
+        }
+        else
+        {
+            <small class="text-muted">Define the container paths that should be persisted. When a server is deployed, the binding layout (NFS/Local) is configured at the server level.</small>
+        }
     </div>
-    <RadzenButton Text="Add Volume" Icon="add" ButtonStyle="ButtonStyle.Light" Click="@AddVolumeDraft" />
+    @if (!IsWindowsType)
+    {
+        <RadzenButton Text="Add Volume" Icon="add" ButtonStyle="ButtonStyle.Light" Click="@AddVolumeDraft" />
+    }
 </div>
 
-@if (!Volumes.Any())
+@if (IsWindowsType)
+{
+    <RadzenAlert AlertStyle="AlertStyle.Info" Variant="Variant.Flat" class="mb-3">
+        <strong>No Docker volume mounts are mapped for Windows servers.</strong>
+        Configure directory paths under the <strong>Settings</strong> tab (for ASKA: <code>WINDOWS_INSTALL_DIRECTORY</code>, <code>ASKA_PROPERTIES_PATH</code>, <code>ASKA_SAVE_DIRECTORY</code>, and <code>ASKA_PRESETS_DIRECTORY</code>). Browsable volumes are automatically derived on each GameServer for the File Manager.
+    </RadzenAlert>
+
+    @if (Volumes.Any())
+    {
+        <RadzenAlert AlertStyle="AlertStyle.Warning" Variant="Variant.Flat" class="mb-3">
+            This revision still contains @Volumes.Count legacy Docker volume definition(s). They are ignored for Windows servers and can be removed below.
+        </RadzenAlert>
+
+        @foreach (var volume in Volumes)
+        {
+            <RadzenCard class="mb-2">
+                <div class="d-flex justify-content-between align-items-center">
+                    <div>
+                        <code>@volume.Source</code>
+                        <span class="text-muted small ms-2">(@volume.Usage · @volume.MountType)</span>
+                    </div>
+                    <RadzenButton Icon="delete" Text="Remove" ButtonStyle="ButtonStyle.Danger" Size="ButtonSize.Small" Click="@(() => RemoveVolumeDraftAsync(volume))" />
+                </div>
+            </RadzenCard>
+        }
+    }
+}
+else if (!Volumes.Any())
 {
     <p class="text-muted mb-0">No volumes in this draft.</p>
 }
@@ -149,6 +186,9 @@ else
 @code {
     [Parameter, EditorRequired]
     public List<GameTypeRevisionVolumeDraft> Volumes { get; set; } = [];
+
+    [Parameter]
+    public bool IsWindowsType { get; set; }
 
     [Parameter]
     public IReadOnlyList<string> VolumeUsageOptions { get; set; } = [];

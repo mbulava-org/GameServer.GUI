@@ -91,13 +91,20 @@ public sealed class GameServerValidationService
         var revision = revisionContext.Revision;
         revision.GameType = revisionContext.GameType;
 
+        var isWindowsGameType = string.Equals(revisionContext.GameType.Type, "windows", StringComparison.OrdinalIgnoreCase);
+
         var effectiveSettings = BuildEffectiveSettings(request, revision, issues);
         var resolvedPorts = ResolvePorts(revision, request.Ports, effectiveSettings, issues);
         ValidateResolvedPorts(resolvedPorts, request.ServerId, issues, cancellationToken);
-        var resolvedVolumes = await ResolveVolumesAsync(revision, request.ServerId, request.VolumeBindingLayout, effectiveSettings, issues, cancellationToken).ConfigureAwait(false);
+        var resolvedVolumes = isWindowsGameType
+            ? WindowsServerVolumeResolver.ResolveVolumeDtos(
+                request.ServerId ?? Guid.NewGuid().ToString("N"),
+                revisionContext.GameType,
+                revision,
+                effectiveSettings).ToList()
+            : await ResolveVolumesAsync(revision, request.ServerId, request.VolumeBindingLayout, effectiveSettings, issues, cancellationToken).ConfigureAwait(false);
         var resolvedWebHosts = ResolveWebHosts(revisionContext.Revision.WebHosts, effectiveSettings, issues);
 
-        var isWindowsGameType = string.Equals(revisionContext.GameType.Type, "windows", StringComparison.OrdinalIgnoreCase);
         await ValidateResolvedPortsAsync(resolvedPorts, request.ServerId, isWindowsGameType, issues, cancellationToken).ConfigureAwait(false);
 
         return new GameServerResolutionContext

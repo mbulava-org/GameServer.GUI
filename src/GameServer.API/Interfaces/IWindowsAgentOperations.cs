@@ -43,6 +43,12 @@ public interface IWindowsAgentOperations
     Task<bool> WriteServerFileAsync(string agentUrl, string serverId, string subPath, string content, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Writes or overwrites a text file relative to an explicit Windows root directory on the specified Windows Agent.
+    /// </summary>
+    Task<bool> WriteServerFileAsync(string agentUrl, string serverId, string subPath, string content, string? rootPath, CancellationToken cancellationToken = default)
+        => WriteServerFileAsync(agentUrl, serverId, subPath, content, cancellationToken);
+
+    /// <summary>
     /// Checks batch port availability on the specified Windows Agent.
     /// </summary>
     Task<IReadOnlyList<WindowsPortUsage>> CheckPortsBatchAsync(string agentUrl, IEnumerable<(int Port, string Protocol)> ports, CancellationToken cancellationToken = default);

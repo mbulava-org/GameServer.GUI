@@ -51,7 +51,15 @@ public class SamplePortableGameTypePackageTests
         var revision = package.GameType.Revisions[0];
         Assert.Equal(expectedImage, revision.ImageReference);
         Assert.NotEmpty(revision.Ports);
-        Assert.NotEmpty(revision.Volumes);
+        if (string.Equals(package.GameType.Type, "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Empty(revision.Volumes);
+            Assert.Contains(revision.SettingDefinitions, s => string.Equals(s.Metadata?.Category, "Storage", StringComparison.OrdinalIgnoreCase));
+        }
+        else
+        {
+            Assert.NotEmpty(revision.Volumes);
+        }
         Assert.NotEmpty(revision.SettingDefinitions);
     }
 }

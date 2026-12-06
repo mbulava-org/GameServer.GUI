@@ -6,7 +6,7 @@ using GameServerModel = GameServer.API.Models.V2.GameServer;
 
 namespace GameServer.API.Services.V2;
 
-public sealed record WindowsGeneratedFile(string SubPath, string Content);
+public sealed record WindowsGeneratedFile(string SubPath, string Content, string? RootPath = null);
 
 public sealed record WindowsServerLaunchPlan(
     WindowsSteamAppInstallRequest? SteamInstallRequest,
@@ -37,6 +37,8 @@ public static class WindowsServerLaunchPlanner
 
         var isAska = IsAskaGameType(gameType, revision, effectiveSettings);
 
+        var installDirectory = GetTrimmedOrNull(effectiveSettings, WindowsServerVolumeResolver.InstallDirectorySettingKey);
+
         uint? steamCmdAppId = TryGetUInt(effectiveSettings, "STEAMCMD_APP_ID");
         WindowsSteamAppInstallRequest? steamInstallRequest = null;
         if (steamCmdAppId is > 0)
@@ -48,6 +50,7 @@ public static class WindowsServerLaunchPlanner
             {
                 AppId = steamCmdAppId.Value,
                 ServerId = server.ServerId,
+                InstallDirectory = installDirectory ?? string.Empty,
                 Validate = validate,
                 AnonymousLogin = anonymousLogin,
                 Branch = GetTrimmedOrNull(effectiveSettings, "STEAMCMD_BRANCH"),
@@ -58,10 +61,21 @@ public static class WindowsServerLaunchPlanner
         }
 
         var generatedFiles = new List<WindowsGeneratedFile>();
+        string? askaPropertiesArgPath = null;
         if (isAska)
         {
             var propertiesContent = BuildAskaServerProperties(server, effectiveSettings);
-            generatedFiles.Add(new WindowsGeneratedFile(AskaPropertiesFileName, propertiesContent));
+            var (propsRoot, propsFileName) = WindowsServerVolumeResolver.ResolveAskaPropertiesLocation(installDirectory, effectiveSettings);
+            var effectiveFileRoot = string.Equals(propsRoot, WindowsServerVolumeResolver.InstanceRootToken, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : propsRoot;
+
+            generatedFiles.Add(new WindowsGeneratedFile(propsFileName, propertiesContent, effectiveFileRoot));
+
+            var configuredPropsPath = GetTrimmedOrNull(effectiveSettings, WindowsServerVolumeResolver.AskaPropertiesPathSettingKey);
+            askaPropertiesArgPath = string.IsNullOrWhiteSpace(configuredPropsPath)
+                ? AskaPropertiesFileName
+                : configuredPropsPath;
         }
 
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -87,7 +101,7 @@ public static class WindowsServerLaunchPlanner
         var arguments = GetTrimmedOrNull(effectiveSettings, "WINDOWS_LAUNCH_ARGUMENTS");
         if (string.IsNullOrWhiteSpace(arguments) && isAska)
         {
-            arguments = $"-propertiesPath \"{AskaPropertiesFileName}\"";
+            arguments = $"-propertiesPath \"{askaPropertiesArgPath ?? AskaPropertiesFileName}\"";
         }
 
         var executablePath = string.IsNullOrWhiteSpace(revision.ImageReference)
@@ -100,6 +114,8 @@ public static class WindowsServerLaunchPlanner
             Name = server.Name,
             GameTypeKey = gameType.Key,
             SteamAppId = steamCmdAppId,
+            InstallDirectory = installDirectory,
+            WorkingDirectory = installDirectory,
             ExecutablePath = executablePath,
             Arguments = arguments,
             EnvironmentVariables = env,

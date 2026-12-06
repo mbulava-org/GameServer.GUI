@@ -88,13 +88,15 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             context.Instance.LastStartedAt = DateTime.UtcNow;
 
             // Resolve paths
-            var workingDir = !string.IsNullOrWhiteSpace(context.Instance.WorkingDirectory)
+            var rawWorkingDir = !string.IsNullOrWhiteSpace(context.Instance.WorkingDirectory)
                 ? context.Instance.WorkingDirectory
                 : context.Instance.InstallDirectory;
+            var workingDir = Environment.ExpandEnvironmentVariables(rawWorkingDir);
 
-            var exePath = Path.IsPathRooted(context.Instance.ExecutablePath)
-                ? context.Instance.ExecutablePath
-                : Path.Combine(workingDir, context.Instance.ExecutablePath);
+            var rawExePath = Environment.ExpandEnvironmentVariables(context.Instance.ExecutablePath);
+            var exePath = Path.IsPathRooted(rawExePath)
+                ? rawExePath
+                : Path.Combine(workingDir, rawExePath);
 
             if (!File.Exists(exePath))
             {

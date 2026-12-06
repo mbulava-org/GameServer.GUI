@@ -200,10 +200,7 @@ public sealed class GameServerQueryService(
                 })
                 .ToList(),
             ResolvedPorts = MapResolvedPorts(server, revisionContext),
-            ResolvedVolumes = server.Volumes
-                .OrderBy(volume => volume.CreatedAt)
-                .Select(MapServerVolume)
-                .ToList(),
+            ResolvedVolumes = ResolveDetailVolumes(server, revisionContext),
             ResolvedWebHosts = revisionContext?.Revision.WebHosts
                 .OrderBy(webHost => webHost.DisplayOrder)
                 .Select(webHost => new GameServerResolvedWebHostDto
@@ -256,6 +253,31 @@ public sealed class GameServerQueryService(
                 };
             })
             .ToList();
+    }
+
+    private static List<GameServerResolvedVolumeDto> ResolveDetailVolumes(GameServerModel server, RevisionContext? revisionContext)
+    {
+        var persisted = server.Volumes
+            .OrderBy(volume => volume.CreatedAt)
+            .Select(MapServerVolume)
+            .ToList();
+
+        if (revisionContext is not null &&
+            string.Equals(revisionContext.GameType.Type, "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            var hasWindowsPathVolumes = persisted.Any(v =>
+                string.Equals(v.MountType, WindowsServerVolumeResolver.WindowsPathMountType, StringComparison.OrdinalIgnoreCase));
+
+            if (!hasWindowsPathVolumes)
+            {
+                var effectiveSettings = WindowsServerVolumeResolver.BuildEffectiveSettings(server, revisionContext.Revision);
+                return WindowsServerVolumeResolver
+                    .ResolveVolumeDtos(server.ServerId, revisionContext.GameType, revisionContext.Revision, effectiveSettings)
+                    .ToList();
+            }
+        }
+
+        return persisted;
     }
 
     private static GameServerResolvedVolumeDto MapServerVolume(GameServer.API.Models.V2.GameServerVolume volume)

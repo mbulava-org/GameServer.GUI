@@ -3,7 +3,7 @@
   "gameType": {
     "key": "aska-dedicated",
     "displayName": "ASKA Dedicated Server",
-    "description": "Portable V2 GameType import for the Windows-based ASKA Dedicated Server. Provisions the SteamCMD app update (App ID 3246670 using Steam GSLT auth token generated for base App ID 1898300), generates server properties.txt configuration, and exposes both the Server Installation Root and Game Saves directories in the File Manager.",
+    "description": "Portable V2 GameType import for the Windows-based ASKA Dedicated Server. Provisions the SteamCMD app update (App ID 3246670 using Steam GSLT auth token generated for base App ID 1898300), generates server properties.txt configuration, and derives browsable Windows File Manager paths (install root, config, Unity LocalLow world saves, and custom presets) directly from server settings without Docker mount types.",
     "type": "windows",
     "documentationUrl": "https://steamcommunity.com/app/1898300/discussions/0/",
     "isActive": true,
@@ -13,7 +13,7 @@
         "versionTag": "latest",
         "imageReference": "AskaServer.exe",
         "enableTTY": false,
-        "notes": "Configured for Windows Host Agent with SteamCMD App ID 3246670. Requires Steam GSLT token created for App ID 1898300 from https://steamcommunity.com/dev/managegameservers. Exposes server root and savegame folders for full File Manager access.",
+        "notes": "Configured for Windows Host Agent with SteamCMD App ID 3246670. Requires Steam GSLT token created for App ID 1898300 from https://steamcommunity.com/dev/managegameservers. Storage directories (install root, properties file, LocalLow saves, and custom world presets) are configured via Storage settings and exposed in the File Manager without Docker mount mappings.",
         "isPublished": false,
         "ports": [
           {
@@ -31,20 +31,7 @@
             "displayOrder": 1
           }
         ],
-        "volumes": [
-          {
-            "source": "/",
-            "description": "ASKA Server Root Folder (Executable, server properties.txt, BepInEx plugins/configs, logs)",
-            "displayOrder": 0,
-            "usage": "server"
-          },
-          {
-            "source": "/savegame",
-            "description": "ASKA World Save Directory",
-            "displayOrder": 1,
-            "usage": "saves"
-          }
-        ],
+        "volumes": [],
         "settingDefinitions": [
           {
             "settingKey": "STEAMCMD_APP_ID",
@@ -90,6 +77,54 @@
               "category": "Deployment",
               "isRequired": true,
               "cannotBeEmpty": true
+            }
+          },
+          {
+            "settingKey": "WINDOWS_INSTALL_DIRECTORY",
+            "defaultValue": "",
+            "description": "Optional Windows directory where SteamCMD installs ASKA Dedicated Server. Leave blank to use the Windows Agent default (<BaseInstancesDirectory>\\<ServerId>). Exposed as /server in the File Manager.",
+            "displayOrder": 4,
+            "metadata": {
+              "dataType": "string",
+              "category": "Storage",
+              "isRequired": false,
+              "placeholder": "Default: <Agent BaseInstancesDirectory>\\<ServerId>"
+            }
+          },
+          {
+            "settingKey": "ASKA_PROPERTIES_PATH",
+            "defaultValue": "server properties.txt",
+            "description": "Path to ASKA's server properties.txt passed via -propertiesPath. Can be relative to the install directory or an absolute Windows path (if in a separate folder, exposed as /config in the File Manager).",
+            "displayOrder": 5,
+            "metadata": {
+              "dataType": "string",
+              "category": "Storage",
+              "isRequired": false,
+              "placeholder": "server properties.txt"
+            }
+          },
+          {
+            "settingKey": "ASKA_SAVE_DIRECTORY",
+            "defaultValue": "%USERPROFILE%\\AppData\\LocalLow\\Sand Sailor Studio\\Aska\\data\\server",
+            "description": "Windows directory where ASKA stores world savegame_* folders (Unity LocalLow by default; AskaServer.exe has no -savePath flag, so point this to a custom path only if redirected via an NTFS junction). Exposed as /saves in the File Manager.",
+            "displayOrder": 6,
+            "metadata": {
+              "dataType": "string",
+              "category": "Storage",
+              "isRequired": false,
+              "placeholder": "%USERPROFILE%\\AppData\\LocalLow\\Sand Sailor Studio\\Aska\\data\\server"
+            }
+          },
+          {
+            "settingKey": "ASKA_PRESETS_DIRECTORY",
+            "defaultValue": "%USERPROFILE%\\AppData\\LocalLow\\Sand Sailor Studio\\Aska\\data\\WorldCustomizationPresets",
+            "description": "Windows directory where ASKA loads custom world customization presets when mode = custom. Exposed as /presets in the File Manager.",
+            "displayOrder": 7,
+            "metadata": {
+              "dataType": "string",
+              "category": "Storage",
+              "isRequired": false,
+              "placeholder": "%USERPROFILE%\\AppData\\LocalLow\\Sand Sailor Studio\\Aska\\data\\WorldCustomizationPresets"
             }
           },
           {

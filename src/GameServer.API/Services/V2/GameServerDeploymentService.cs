@@ -50,10 +50,12 @@ public sealed class GameServerDeploymentService(
 
         if (IsWindowsGameType(gameType))
         {
+            var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+            var windowsVolumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings).ToList();
+
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
                 await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
 
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
@@ -84,7 +86,8 @@ public sealed class GameServerDeploymentService(
             server = server with
             {
                 Status = "Starting",
-                LastDeployedAt = DateTime.UtcNow
+                LastDeployedAt = DateTime.UtcNow,
+                Volumes = windowsVolumes
             };
 
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
@@ -146,10 +149,12 @@ public sealed class GameServerDeploymentService(
         var (gameType, revision) = await ResolveGameTypeAndRevisionAsync(server.GameTypeRevisionId, cancellationToken).ConfigureAwait(false);
         if (gameType != null && revision != null && IsWindowsGameType(gameType))
         {
+            var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+            var windowsVolumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings).ToList();
+
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
-                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
                 await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
 
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
@@ -177,7 +182,7 @@ public sealed class GameServerDeploymentService(
                 }
             }
 
-            server = server with { Status = "Starting" };
+            server = server with { Status = "Starting", Volumes = windowsVolumes };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
             logger.LogInformation("Started Windows V2 GameServer {ServerId}", serverId);
             _ = resourceCollector?.TriggerImmediateCollectionAsync(serverId, CancellationToken.None);
@@ -282,26 +287,33 @@ public sealed class GameServerDeploymentService(
         var (gameType, revision) = await ResolveGameTypeAndRevisionAsync(server.GameTypeRevisionId, cancellationToken).ConfigureAwait(false);
         if (IsWindowsGameType(gameType))
         {
+            List<GameServerVolume>? windowsVolumes = null;
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
-            if (winAgent != null && windowsAgentOperations != null)
+            if (gameType is not null && revision is not null)
             {
-                if (gameType is not null && revision is not null)
+                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+                windowsVolumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings).ToList();
+
+                if (winAgent != null && windowsAgentOperations != null)
                 {
                     await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
                     await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
 
                     var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
                     await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                     await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
                 }
-                else
-                {
-                    await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
-                }
+            }
+            else if (winAgent != null && windowsAgentOperations != null)
+            {
+                await windowsAgentOperations.RestartServerAsync(winAgent.InternalUrl, serverId, cancellationToken).ConfigureAwait(false);
             }
 
-            server = server with { Status = "Starting" };
+            server = server with
+            {
+                Status = "Starting",
+                Volumes = windowsVolumes ?? server.Volumes
+            };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
             logger.LogInformation("Restarted Windows V2 GameServer {ServerId}", serverId);
             _ = resourceCollector?.TriggerImmediateCollectionAsync(serverId, CancellationToken.None);
@@ -438,12 +450,14 @@ public sealed class GameServerDeploymentService(
 
         if (IsWindowsGameType(gameType))
         {
+            var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
+            var windowsVolumes = WindowsServerVolumeResolver.ResolveVolumes(server.ServerId, gameType, revision, effectiveSettings).ToList();
+
             var winAgent = await ResolveWindowsAgentAsync(serverId, cancellationToken).ConfigureAwait(false);
             if (winAgent != null && windowsAgentOperations != null)
             {
                 await windowsAgentOperations.StopServerAsync(winAgent.InternalUrl, serverId, cancellationToken: cancellationToken).ConfigureAwait(false);
 
-                var effectiveSettings = new Dictionary<string, string?>(BuildSettingValues(server, gameType, revision), StringComparer.OrdinalIgnoreCase);
                 await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
 
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
@@ -474,7 +488,8 @@ public sealed class GameServerDeploymentService(
             server = server with
             {
                 Status = "Starting",
-                LastDeployedAt = DateTime.UtcNow
+                LastDeployedAt = DateTime.UtcNow,
+                Volumes = windowsVolumes
             };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
             logger.LogInformation("Updated Windows V2 GameServer {ServerId} deployment", serverId);
@@ -878,16 +893,21 @@ public sealed class GameServerDeploymentService(
 
         foreach (var file in files)
         {
-            var written = await windowsAgentOperations
-                .WriteServerFileAsync(agentUrl, serverId, file.SubPath, file.Content, cancellationToken)
-                .ConfigureAwait(false);
+            var written = string.IsNullOrWhiteSpace(file.RootPath)
+                ? await windowsAgentOperations
+                    .WriteServerFileAsync(agentUrl, serverId, file.SubPath, file.Content, cancellationToken)
+                    .ConfigureAwait(false)
+                : await windowsAgentOperations
+                    .WriteServerFileAsync(agentUrl, serverId, file.SubPath, file.Content, file.RootPath, cancellationToken)
+                    .ConfigureAwait(false);
 
             if (!written)
             {
                 throw new InvalidOperationException($"Failed to write configuration file '{file.SubPath}' for Windows server '{serverId}'.");
             }
 
-            logger.LogInformation("Wrote Windows server configuration file '{SubPath}' for server {ServerId}", file.SubPath, serverId);
+            logger.LogInformation("Wrote Windows server configuration file '{SubPath}' (root='{RootPath}') for server {ServerId}",
+                file.SubPath, file.RootPath ?? WindowsServerVolumeResolver.InstanceRootToken, serverId);
         }
     }
 

@@ -115,11 +115,22 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<WindowsSteamCmdJobResult>(cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<bool> WriteServerFileAsync(
+        string agentUrl,
+        string serverId,
+        string subPath,
+        string content,
+        CancellationToken cancellationToken = default)
+    {
+        return WriteServerFileAsync(agentUrl, serverId, subPath, content, rootPath: null, cancellationToken);
+    }
+
     public async Task<bool> WriteServerFileAsync(
         string agentUrl,
         string serverId,
         string subPath,
         string content,
+        string? rootPath,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
@@ -128,6 +139,10 @@ public sealed class WindowsAgentOperations(
 
         using var client = CreateClient(agentUrl);
         var url = $"api/files/servers/{Uri.EscapeDataString(serverId)}/content?subPath={Uri.EscapeDataString(subPath)}";
+        if (!string.IsNullOrWhiteSpace(rootPath))
+        {
+            url += $"&rootPath={Uri.EscapeDataString(rootPath)}";
+        }
         var response = await client.PutAsJsonAsync(url, new { Content = content }, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
