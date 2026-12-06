@@ -33,6 +33,9 @@ namespace GameServer.API.Services
         // SignalR connections to Node Agents - key is NodeId
         private readonly ConcurrentDictionary<string, HubConnection> _agentConnections = new();
 
+        private const int MissingAgentWarningInterval = 10;
+        private readonly ConcurrentDictionary<string, int> _serverMissCounts = new(StringComparer.OrdinalIgnoreCase);
+
         public NodeAgentDiscoveryService(
             ILogger<NodeAgentDiscoveryService> logger,
             IHttpClientFactory httpClientFactory,
@@ -297,6 +300,7 @@ namespace GameServer.API.Services
             var directAgent = _agentRegistry.GetAgentForServer(serverId);
             if (directAgent != null)
             {
+                _serverMissCounts.TryRemove(serverId, out _);
                 _logger.LogDebug("Found agent directly in registry for server {ServerId} on node {NodeName}: {AgentUrl}",
                     serverId, directAgent.NodeName, directAgent.InternalUrl);
                 return directAgent;
@@ -312,6 +316,7 @@ namespace GameServer.API.Services
                 var agent = await GetAgentForContainerAsync(containerId).ConfigureAwait(false);
                 if (agent != null)
                 {
+                    _serverMissCounts.TryRemove(serverId, out _);
                     _logger.LogDebug("Found agent for server {ServerId} on node {NodeName}: {AgentUrl}",
                         serverId, agent.NodeName, agent.InternalUrl);
                     return agent;
@@ -323,12 +328,27 @@ namespace GameServer.API.Services
             var discoveredAgent = await DiscoverAgentForServerViaAgentsAsync(serverId).ConfigureAwait(false);
             if (discoveredAgent != null)
             {
+                _serverMissCounts.TryRemove(serverId, out _);
                 _logger.LogDebug("Found agent for server {ServerId} via agent probe on node {NodeName}: {AgentUrl}",
                     serverId, discoveredAgent.NodeName, discoveredAgent.InternalUrl);
             }
             else
             {
-                _logger.LogWarning("No running container/agent found for server {ServerId}. Server may be stopped or not yet started", serverId);
+                var missCount = _serverMissCounts.AddOrUpdate(serverId, 1, (_, count) => count + 1);
+                if (missCount == 1 || missCount % MissingAgentWarningInterval == 0)
+                {
+                    _logger.LogWarning(
+                        "No running container/agent found for server {ServerId} (occurrence #{MissCount}). Server may be stopped or not yet started",
+                        serverId,
+                        missCount);
+                }
+                else
+                {
+                    _logger.LogDebug(
+                        "No running container/agent found for server {ServerId} (occurrence #{MissCount}). Server may be stopped or not yet started",
+                        serverId,
+                        missCount);
+                }
             }
 
             return discoveredAgent;

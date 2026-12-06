@@ -1140,6 +1140,10 @@
             {
                 break;
             }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                break;
+            }
             catch
             {
                 // Silently ignore transient background polling errors

@@ -88,11 +88,8 @@ namespace GameServer.Web
                 builder.Services.AddCascadingAuthenticationState();
                 builder.Services.AddScoped<Services.Auth.JwtAuthenticationStateProvider>();
                 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>(sp => sp.GetRequiredService<Services.Auth.JwtAuthenticationStateProvider>());
-                builder.Services.AddScoped<Services.Auth.AuthTokenHandler>();
-
                 builder.Services.AddHttpClient();
-                builder.Services.AddHttpClient("GameServerApi")
-                    .AddHttpMessageHandler<Services.Auth.AuthTokenHandler>();
+                builder.Services.AddHttpClient("GameServerApi");
 
                 builder.Services.AddScoped<Services.Auth.IAuthApiService, Services.Auth.AuthApiService>();
                 builder.Services.Configure<ThumbnailCacheOptions>(options =>
@@ -132,12 +129,9 @@ namespace GameServer.Web
                 var consoleUri = new Uri(new Uri(apiBaseUrl), "hubs/attach").ToString();
                 var resourcesUri = new Uri(new Uri(apiBaseUrl), "hubs/resources").ToString();
                 var terminalUri = new Uri(new Uri(apiBaseUrl), "hubs/terminal").ToString();
-                builder.Services.AddGameServerClients(
-                    apiBaseUrl,
-                    consoleUri,
-                    resourcesUri,
-                    terminalUri,
-                    httpClientBuilder => httpClientBuilder.AddHttpMessageHandler<Services.Auth.AuthTokenHandler>());
+                builder.Services.AddContainerConsoleClient(consoleUri);
+                builder.Services.AddResourceMonitoringClient(resourcesUri);
+                builder.Services.AddContainerTerminalClient(terminalUri);
                 //{
                 //    builder.Services.AddContainerConsoleClient(consoleUri);
                 //}

@@ -1,0 +1,77 @@
+using GameServer.API.Configurations;
+using GameServer.API.Interfaces;
+using GameServer.API.Models;
+using GameServer.API.Services;
+using Microsoft.Extensions.Logging;
+using Moq;
+
+namespace GameServer.API.Tests.Services;
+
+public class NodeAgentDiscoveryServiceTests
+{
+    [Fact]
+    public async Task GetAgentForServerAsync_WhenMissingRepeatedly_ThrottlesWarningsAndResetsWhenFound()
+    {
+        var logger = new Mock<ILogger<NodeAgentDiscoveryService>>();
+        var httpClientFactory = new Mock<IHttpClientFactory>();
+        var serviceProvider = new Mock<IServiceProvider>();
+        var agentRegistry = new Mock<IAgentRegistry>();
+        var udpAgentRegistry = new Mock<IUdpAgentRegistry>();
+
+        agentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        udpAgentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        agentRegistry.Setup(r => r.GetAgentForServer("srv-missing")).Returns((NodeAgentEndpoint?)null);
+
+        var service = new NodeAgentDiscoveryService(
+            logger.Object,
+            httpClientFactory.Object,
+            serviceProvider.Object,
+            new NodeAgentOptions(),
+            agentRegistry.Object,
+            udpAgentRegistry.Object);
+
+        for (var i = 0; i < 11; i++)
+        {
+            var result = await service.GetAgentForServerAsync("srv-missing");
+            Assert.Null(result);
+        }
+
+        // Expect warnings only on miss #1 and miss #10
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((v, _) => v.ToString()!.Contains("No running container/agent found for server srv-missing")),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Exactly(2));
+
+        // Now find the agent once -> counter resets
+        agentRegistry.Setup(r => r.GetAgentForServer("srv-missing")).Returns(new NodeAgentEndpoint
+        {
+            NodeId = "node-1",
+            NodeName = "DEV-WIN-GAMES01",
+            InternalUrl = "http://192.168.54.130:5180",
+            IsHealthy = true,
+            LastHeartbeat = DateTime.UtcNow
+        });
+
+        var found = await service.GetAgentForServerAsync("srv-missing");
+        Assert.NotNull(found);
+
+        // Missing again -> logs warning immediately on new miss #1 (3rd warning total)
+        agentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        udpAgentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        agentRegistry.Setup(r => r.GetAgentForServer("srv-missing")).Returns((NodeAgentEndpoint?)null);
+        Assert.Null(await service.GetAgentForServerAsync("srv-missing"));
+
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((v, _) => v.ToString()!.Contains("No running container/agent found for server srv-missing")),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Exactly(3));
+    }
+}

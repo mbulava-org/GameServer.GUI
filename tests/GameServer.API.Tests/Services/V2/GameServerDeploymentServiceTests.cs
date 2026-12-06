@@ -626,6 +626,10 @@ public class GameServerDeploymentServiceTests
             .ReturnsAsync([new WindowsPortUsage { Port = 27017, Protocol = "udp", IsInUse = false }]);
         winAgentOps.Setup(w => w.InstallOrUpdateSteamAppAsync(winAgent.InternalUrl, It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winAgentOps.Setup(w => w.WriteServerFileAsync(winAgent.InternalUrl, "srv-aska-win", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        winAgentOps.Setup(w => w.WriteServerFileAsync(winAgent.InternalUrl, "srv-aska-win", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
         winAgentOps.Setup(w => w.StartServerAsync(winAgent.InternalUrl, It.IsAny<WindowsStartServerRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new WindowsProcessInfo { ServerId = "srv-aska-win", Status = "Running" });
 
