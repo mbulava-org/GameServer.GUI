@@ -108,7 +108,10 @@ public sealed record WindowsProcessInfo
 {
     public string ServerId { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
+
+    [JsonConverter(typeof(WindowsProcessStatusJsonConverter))]
     public string Status { get; init; } = string.Empty;
+
     public int? ProcessId { get; init; }
     public DateTime? StartedAt { get; init; }
     public int? ExitCode { get; init; }
@@ -116,6 +119,28 @@ public sealed record WindowsProcessInfo
     public long MemoryPrivateBytes { get; init; }
     public double CpuPercent { get; init; }
     public int RestartCount { get; init; }
+}
+
+internal sealed class WindowsProcessStatusJsonConverter : JsonConverter<string>
+{
+    private static readonly string[] KnownStatuses = ["Stopped", "Starting", "Running", "Stopping", "Crashed", "Updating"];
+
+    public override string Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
+    {
+        return reader.TokenType switch
+        {
+            System.Text.Json.JsonTokenType.String => reader.GetString() ?? string.Empty,
+            System.Text.Json.JsonTokenType.Number when reader.TryGetInt32(out var index) =>
+                index >= 0 && index < KnownStatuses.Length ? KnownStatuses[index] : index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            System.Text.Json.JsonTokenType.Null => string.Empty,
+            _ => throw new System.Text.Json.JsonException($"Unexpected token {reader.TokenType} when parsing WindowsProcessInfo.Status.")
+        };
+    }
+
+    public override void Write(System.Text.Json.Utf8JsonWriter writer, string value, System.Text.Json.JsonSerializerOptions options)
+    {
+        writer.WriteStringValue(value);
+    }
 }
 
 public sealed record WindowsProcessStats

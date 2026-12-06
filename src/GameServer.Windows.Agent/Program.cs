@@ -70,7 +70,11 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentRegistrationS
 builder.Services.AddSignalR();
 
 // Controllers
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+    });
 
 // OpenAPI & Scalar
 builder.Services.AddOpenApi(options =>

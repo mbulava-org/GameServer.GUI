@@ -13,6 +13,7 @@ public sealed class SteamCmdService : ISteamCmdService
     private readonly SteamCmdOptions _options;
     private readonly HttpClient _httpClient;
     private readonly SemaphoreSlim _executionLock = new(1, 1);
+    private readonly SemaphoreSlim _installLock = new(1, 1);
 
     public SteamCmdService(
         ILogger<SteamCmdService> logger,
@@ -38,49 +39,62 @@ public sealed class SteamCmdService : ISteamCmdService
             return;
         }
 
-        if (!_options.AutoDownloadIfMissing)
-        {
-            throw new FileNotFoundException($"SteamCMD executable was not found at '{ExecutablePath}' and AutoDownloadIfMissing is false.");
-        }
-
-        _logger.LogInformation("SteamCMD not found at '{Path}'. Starting automated download from '{Url}'...", ExecutablePath, _options.DownloadUrl);
-
-        Directory.CreateDirectory(_options.SteamCmdDirectory);
-        var tempZipPath = Path.Combine(_options.SteamCmdDirectory, "steamcmd_temp.zip");
-
+        await _installLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using (var response = await _httpClient.GetAsync(_options.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
+            if (IsInstalled())
             {
-                response.EnsureSuccessStatusCode();
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                await using var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                await stream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
-            _logger.LogInformation("Extracting SteamCMD archive to '{Directory}'...", _options.SteamCmdDirectory);
-            ZipFile.ExtractToDirectory(tempZipPath, _options.SteamCmdDirectory, overwriteFiles: true);
+            if (!_options.AutoDownloadIfMissing)
+            {
+                throw new FileNotFoundException($"SteamCMD executable was not found at '{ExecutablePath}' and AutoDownloadIfMissing is false.");
+            }
 
-            _logger.LogInformation("SteamCMD successfully installed at '{Path}'", ExecutablePath);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to download or extract SteamCMD from '{Url}'", _options.DownloadUrl);
-            throw;
+            _logger.LogInformation("SteamCMD not found at '{Path}'. Starting automated download from '{Url}'...", ExecutablePath, _options.DownloadUrl);
+
+            Directory.CreateDirectory(_options.SteamCmdDirectory);
+            var tempZipPath = Path.Combine(_options.SteamCmdDirectory, $"steamcmd_temp_{Guid.NewGuid():N}.zip");
+
+            try
+            {
+                using (var response = await _httpClient.GetAsync(_options.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                    await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    await using var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await stream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+                }
+
+                _logger.LogInformation("Extracting SteamCMD archive to '{Directory}'...", _options.SteamCmdDirectory);
+                ZipFile.ExtractToDirectory(tempZipPath, _options.SteamCmdDirectory, overwriteFiles: true);
+
+                _logger.LogInformation("SteamCMD successfully installed at '{Path}'", ExecutablePath);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to download or extract SteamCMD from '{Url}'", _options.DownloadUrl);
+                throw;
+            }
+            finally
+            {
+                if (File.Exists(tempZipPath))
+                {
+                    try
+                    {
+                        File.Delete(tempZipPath);
+                    }
+                    catch
+                    {
+                        // Ignore temp file deletion failure
+                    }
+                }
+            }
         }
         finally
         {
-            if (File.Exists(tempZipPath))
-            {
-                try
-                {
-                    File.Delete(tempZipPath);
-                }
-                catch
-                {
-                    // Ignore temp file deletion failure
-                }
-            }
+            _installLock.Release();
         }
     }
 

@@ -80,7 +80,26 @@ public sealed class FileManagerService : IFileManagerService
             Directory.CreateDirectory(dir);
         }
 
-        await File.WriteAllTextAsync(filePath, content, cancellationToken).ConfigureAwait(false);
+        var tempFilePath = Path.Combine(dir ?? Path.GetTempPath(), $".{Path.GetFileName(filePath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(tempFilePath, content, cancellationToken).ConfigureAwait(false);
+            File.Move(tempFilePath, filePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempFilePath))
+            {
+                try
+                {
+                    File.Delete(tempFilePath);
+                }
+                catch
+                {
+                    // Best-effort cleanup
+                }
+            }
+        }
     }
 
     public async Task<BackupArchiveInfo> CreateBackupAsync(
