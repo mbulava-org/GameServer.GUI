@@ -1,0 +1,3 @@
+[*.cs]
+# xUnit v3 optional CancellationToken forwarding hint across unit tests
+dotnet_diagnostic.xUnit1051.severity = none

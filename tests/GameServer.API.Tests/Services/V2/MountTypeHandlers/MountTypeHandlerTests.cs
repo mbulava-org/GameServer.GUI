@@ -99,9 +99,9 @@ public class VolumeMountTypeHandlerTests
 
         var mount = handler.BuildMount(volume);
 
-        Assert.NotNull(mount.VolumeOptions?.DriverConfig);
+        Assert.NotNull(mount.VolumeOptions?.DriverConfig?.Options);
         Assert.Equal("local", mount.VolumeOptions!.DriverConfig!.Name);
-        Assert.Equal("nfs", mount.VolumeOptions.DriverConfig.Options["type"]);
+        Assert.Equal("nfs", mount.VolumeOptions.DriverConfig.Options!["type"]);
     }
 }
 
@@ -202,8 +202,8 @@ public class NfsMountTypeHandlerTests
         Assert.Equal("volume", mount.Type);
         Assert.Equal("/data/worlds", mount.Target);
         Assert.Equal("minecraft_srv1_data-worlds", mount.Source);
-        Assert.NotNull(mount.VolumeOptions?.DriverConfig);
-        Assert.Equal("nfs", mount.VolumeOptions!.DriverConfig!.Options["type"]);
+        Assert.NotNull(mount.VolumeOptions?.DriverConfig?.Options);
+        Assert.Equal("nfs", mount.VolumeOptions!.DriverConfig!.Options!["type"]);
     }
 }
 

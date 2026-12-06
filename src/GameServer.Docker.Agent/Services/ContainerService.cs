@@ -173,7 +173,7 @@ namespace GameServer.Docker.Agent.Services
             using var stderrStream = new MemoryStream();
 
             // Use CopyOutputToAsync to demultiplex stdout and stderr
-            await logsStream.CopyOutputToAsync(null, stdoutStream, stderrStream, cts.Token);
+            await logsStream.CopyOutputToAsync(Stream.Null, stdoutStream, stderrStream, cts.Token);
 
             // Convert streams to text
             var stdoutText = System.Text.Encoding.UTF8.GetString(stdoutStream.ToArray());
@@ -343,19 +343,20 @@ namespace GameServer.Docker.Agent.Services
 
             var container = await _dockerClient.Containers.InspectContainerAsync(containerId, cancellationToken);
 
+            var state = container.State;
             return new Models.ContainerInspectResponse
             {
                 ContainerId = containerId,
                 Name = container.Name,
                 State = new Models.ContainerState
                 {
-                    Status = container.State.Status,
-                    Running = container.State.Running,
-                    Paused = container.State.Paused,
-                    Restarting = container.State.Restarting,
-                    Pid = container.State.Pid,
-                    StartedAt = DateTime.TryParse(container.State.StartedAt, out var startedAt) ? startedAt : DateTime.MinValue,
-                    FinishedAt = DateTime.TryParse(container.State.FinishedAt, out var finishedAt) ? finishedAt : DateTime.MinValue
+                    Status = state?.Status ?? "unknown",
+                    Running = state?.Running ?? false,
+                    Paused = state?.Paused ?? false,
+                    Restarting = state?.Restarting ?? false,
+                    Pid = state?.Pid ?? 0,
+                    StartedAt = DateTime.TryParse(state?.StartedAt, out var startedAt) ? startedAt : DateTime.MinValue,
+                    FinishedAt = DateTime.TryParse(state?.FinishedAt, out var finishedAt) ? finishedAt : DateTime.MinValue
                 },
                 Created = container.Created,
                 Image = container.Image,
@@ -541,7 +542,7 @@ namespace GameServer.Docker.Agent.Services
 
             using var stdoutMs = new MemoryStream();
             using var stderrMs = new MemoryStream();
-            await stream.CopyOutputToAsync(null, stdoutMs, stderrMs, cancellationToken);
+            await stream.CopyOutputToAsync(Stream.Null, stdoutMs, stderrMs, cancellationToken);
 
             var output = Encoding.UTF8.GetString(stdoutMs.ToArray());
             var items = new List<Models.ContainerFileItemResponse>();
@@ -626,7 +627,10 @@ namespace GameServer.Docker.Agent.Services
                     cancellationToken);
 
                 using var memoryStream = new MemoryStream();
-                await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                if (archive.Stream is not null)
+                {
+                    await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                }
                 memoryStream.Position = 0;
 
                 var items = new List<Models.ContainerFileItemResponse>();
@@ -766,7 +770,7 @@ namespace GameServer.Docker.Agent.Services
 
             using var stdoutMs = new MemoryStream();
             using var stderrMs = new MemoryStream();
-            await stream.CopyOutputToAsync(null, stdoutMs, stderrMs, cancellationToken);
+            await stream.CopyOutputToAsync(Stream.Null, stdoutMs, stderrMs, cancellationToken);
 
             var stderr = Encoding.UTF8.GetString(stderrMs.ToArray());
             if (stderr.Contains("__GS_NOT_FOUND__"))
@@ -791,7 +795,10 @@ namespace GameServer.Docker.Agent.Services
                     cancellationToken);
 
                 using var memoryStream = new MemoryStream();
-                await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                if (archive.Stream is not null)
+                {
+                    await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                }
                 memoryStream.Position = 0;
 
                 using var tarReader = new System.Formats.Tar.TarReader(memoryStream);
@@ -830,7 +837,10 @@ namespace GameServer.Docker.Agent.Services
                     cancellationToken);
 
                 using var memoryStream = new MemoryStream();
-                await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                if (archive.Stream is not null)
+                {
+                    await archive.Stream.CopyToAsync(memoryStream, cancellationToken);
+                }
                 memoryStream.Position = 0;
 
                 using var tarReader = new System.Formats.Tar.TarReader(memoryStream);

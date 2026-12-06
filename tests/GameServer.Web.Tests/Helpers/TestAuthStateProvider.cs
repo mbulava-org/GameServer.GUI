@@ -49,7 +49,7 @@ public sealed class TestDialogService : Radzen.DialogService
     {
     }
 
-    public override Task<bool?> Confirm(string message = "", string title = "Confirm", Radzen.ConfirmOptions? options = null, CancellationToken? cancellationToken = null)
+    public override Task<bool?> Confirm(string? message = "", string? title = "Confirm", Radzen.ConfirmOptions? options = null, CancellationToken? cancellationToken = null)
     {
         return Task.FromResult<bool?>(true);
     }

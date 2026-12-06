@@ -70,7 +70,7 @@ namespace GameServer.Web
 
                     // The proxies/networks are not known ahead of time in container deployments,
                     // so clear the defaults to accept forwarded headers from the docker/proxy network.
-                    options.KnownNetworks.Clear();
+                    options.KnownIPNetworks.Clear();
                     options.KnownProxies.Clear();
                 });
 

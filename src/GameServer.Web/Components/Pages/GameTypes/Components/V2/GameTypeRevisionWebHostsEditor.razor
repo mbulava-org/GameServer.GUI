@@ -274,7 +274,7 @@ else
             : $"Static Port preview is using '{selectedVariable.SettingKey}'.";
     }
 
-    private bool TryGetSelectedPortVariable(GameTypeRevisionWebHostDraft host, out WebHostPortVariableOption? selectedVariable)
+    private bool TryGetSelectedPortVariable(GameTypeRevisionWebHostDraft host, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WebHostPortVariableOption? selectedVariable)
     {
         ArgumentNullException.ThrowIfNull(host);
 

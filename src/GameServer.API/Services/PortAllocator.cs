@@ -54,7 +54,7 @@ namespace GameServer.API.Services
                 // Check each published port & Protocol 
                 foreach (var p in svc.Endpoint.Ports)
                 {
-                    if (p.PublishedPort == port && p.Protocol.ToLowerInvariant() == protocol)
+                    if (p.PublishedPort == port && string.Equals(p.Protocol, protocol, StringComparison.OrdinalIgnoreCase))
                     {
                         return false;
                     }

@@ -281,6 +281,7 @@
 
     private void OnRowClick(DataGridRowMouseEventArgs<GameServerListItem> args)
     {
+        if (args.Data is null) return;
         Navigation.NavigateTo($"/gameservers-v2/{Uri.EscapeDataString(args.Data.ServerId)}");
     }
 

@@ -403,9 +403,9 @@ public sealed class GameServerSpecBuilderTests
 
         var parameters = specBuilder.BuildCreateParameters(request, resolution);
 
-        Assert.NotNull(parameters.Service?.TaskTemplate?.ContainerSpec?.DNSConfig);
-        Assert.Single(parameters.Service!.TaskTemplate!.ContainerSpec!.DNSConfig.Nameservers);
-        Assert.Equal("10.0.0.2", parameters.Service.TaskTemplate.ContainerSpec.DNSConfig.Nameservers[0]);
+        Assert.NotNull(parameters.Service?.TaskTemplate?.ContainerSpec?.DNSConfig?.Nameservers);
+        Assert.Single(parameters.Service!.TaskTemplate!.ContainerSpec!.DNSConfig!.Nameservers!);
+        Assert.Equal("10.0.0.2", parameters.Service.TaskTemplate.ContainerSpec.DNSConfig.Nameservers![0]);
     }
 
     [Fact]
@@ -733,7 +733,8 @@ public sealed class GameServerSpecBuilderTests
         Assert.Equal("gameserver-network", previewNetwork.Name);
         Assert.Equal("overlay", previewNetwork.Driver);
 
-        var taskNetwork = Assert.Single(createParams.Service!.TaskTemplate!.Networks);
+        Assert.NotNull(createParams.Service?.TaskTemplate?.Networks);
+        var taskNetwork = Assert.Single(createParams.Service!.TaskTemplate!.Networks!);
         Assert.Equal("gameserver-network", taskNetwork.Target);
     }
 

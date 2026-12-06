@@ -84,7 +84,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
     }
 
     [Fact]
-    public void GameTypeDetailsV2_NewGameType_ShouldEnableDetectionButtonWhenImageReferenceExists()
+    public async Task GameTypeDetailsV2_NewGameType_ShouldEnableDetectionButtonWhenImageReferenceExists()
     {
         Services.AddSingleton<NotificationService>();
         Services.AddSingleton(CreateApiService(new GameTypeDetail
@@ -99,7 +99,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Detection", StringComparison.Ordinal)).Click();
         var detectionEditor = cut.FindComponent<GameServer.Web.Components.Pages.GameTypes.Components.V2.GameTypeRevisionDetectionEditor>().Instance;
-        cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server")).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server"));
 
         cut.WaitForAssertion(() =>
         {
@@ -316,7 +316,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
     }
 
     [Fact]
-    public void GameTypeDetailsV2_ApplyDetectedVolumes_ShouldMapContainerPathToSourceAndInferNewUsageCategories()
+    public async Task GameTypeDetailsV2_ApplyDetectedVolumes_ShouldMapContainerPathToSourceAndInferNewUsageCategories()
     {
         Services.AddSingleton<NotificationService>();
         Services.AddSingleton(CreateApiService(request =>
@@ -349,7 +349,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Detection", StringComparison.Ordinal)).Click();
         var detectionEditor = cut.FindComponent<GameServer.Web.Components.Pages.GameTypes.Components.V2.GameTypeRevisionDetectionEditor>().Instance;
-        cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server")).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server"));
         cut.FindAll("button").First(button => button.TextContent.Contains("Detect Settings", StringComparison.Ordinal)).Click();
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Volumes", StringComparison.Ordinal)).Click();
@@ -369,7 +369,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
     }
 
     [Fact]
-    public void GameTypeDetailsV2_DetectSettings_ShouldInferYesNoDataTypeForYesNoValues()
+    public async Task GameTypeDetailsV2_DetectSettings_ShouldInferYesNoDataTypeForYesNoValues()
     {
         Services.AddSingleton<NotificationService>();
         Services.AddSingleton(CreateApiService(request =>
@@ -404,7 +404,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Detection", StringComparison.Ordinal)).Click();
         var detectionEditor = cut.FindComponent<GameServer.Web.Components.Pages.GameTypes.Components.V2.GameTypeRevisionDetectionEditor>().Instance;
-        cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server")).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server"));
         cut.FindAll("button").First(button => button.TextContent.Contains("Detect Settings", StringComparison.Ordinal)).Click();
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Settings", StringComparison.Ordinal)).Click();
@@ -417,7 +417,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
     }
 
     [Fact]
-    public void DetectSettings_ShouldInferTimezoneDataType_WhenSettingKeyIsTZ()
+    public async Task DetectSettings_ShouldInferTimezoneDataType_WhenSettingKeyIsTZ()
     {
         Services.AddSingleton<NotificationService>();
         Services.AddSingleton(CreateApiService(request =>
@@ -452,7 +452,7 @@ public sealed class GameTypeDetailsV2Tests : BunitContext
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Detection", StringComparison.Ordinal)).Click();
         var detectionEditor = cut.FindComponent<GameServer.Web.Components.Pages.GameTypes.Components.V2.GameTypeRevisionDetectionEditor>().Instance;
-        cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server")).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => detectionEditor.DetectionImageReferenceChanged.InvokeAsync("itzg/minecraft-server"));
         cut.FindAll("button").First(button => button.TextContent.Contains("Detect Settings", StringComparison.Ordinal)).Click();
 
         cut.FindAll("a, button").First(element => element.TextContent.Contains("Settings", StringComparison.Ordinal)).Click();

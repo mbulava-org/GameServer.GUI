@@ -8,6 +8,7 @@ public class GroupRepository(GameServerV2DbContext context, ILogger<GroupReposit
 {
     public async Task<GroupEntity?> GetByIdAsync(int id, CancellationToken cancellationToken = default)
     {
+        logger.LogTrace("Loading group {GroupId}", id);
         return await context.Groups
             .Include(g => g.UserGroups)
                 .ThenInclude(ug => ug.User)

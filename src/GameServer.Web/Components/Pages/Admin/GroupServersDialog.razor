@@ -75,7 +75,7 @@
         {
             ServerId = s.ServerId,
             ServerName = s.Name,
-            GameType = s.GameTypeDisplayName,
+            GameType = s.GameTypeDisplayName ?? string.Empty,
             AccessLevel = existingAccess.TryGetValue(s.ServerId, out var lvl) ? lvl : "None"
         }).ToList();
     }

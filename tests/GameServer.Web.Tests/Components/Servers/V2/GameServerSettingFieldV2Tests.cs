@@ -44,7 +44,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
     }
 
     [Fact]
-    public void YesNoSetting_WhenSwitchedOn_ShouldEmitUpperCaseYES()
+    public async Task YesNoSetting_WhenSwitchedOn_ShouldEmitUpperCaseYES()
     {
         string? saved = null;
 
@@ -59,13 +59,13 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var toggle = cut.FindComponent<RadzenSwitch>();
-        cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(true)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(true));
 
         Assert.Equal("YES", saved);
     }
 
     [Fact]
-    public void YesNoSetting_WhenSwitchedOff_WithLowercaseDefault_ShouldEmitLowercaseNo()
+    public async Task YesNoSetting_WhenSwitchedOff_WithLowercaseDefault_ShouldEmitLowercaseNo()
     {
         string? saved = null;
 
@@ -80,13 +80,13 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var toggle = cut.FindComponent<RadzenSwitch>();
-        cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false));
 
         Assert.Equal("no", saved);
     }
 
     [Fact]
-    public void YesNoSetting_WhenSwitchedOff_WithUppercaseDefault_ShouldEmitUppercaseNO()
+    public async Task YesNoSetting_WhenSwitchedOff_WithUppercaseDefault_ShouldEmitUppercaseNO()
     {
         string? saved = null;
 
@@ -101,7 +101,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var toggle = cut.FindComponent<RadzenSwitch>();
-        cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false));
 
         Assert.Equal("NO", saved);
     }
@@ -126,7 +126,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
     }
 
     [Fact]
-    public void ServerVariableSetting_ShouldRenderToggleAndEncodeValueWhenEnabled()
+    public async Task ServerVariableSetting_ShouldRenderToggleAndEncodeValueWhenEnabled()
     {
         string? saved = null;
 
@@ -136,7 +136,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var toggle = cut.FindComponent<RadzenSwitch>();
-        cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(true)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(true));
 
         Assert.Equal("@vars:{Name} world", saved);
     }
@@ -153,7 +153,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
     }
 
     [Fact]
-    public void ServerVariableSetting_WhenToggleDisabled_ShouldStoreLiteralValue()
+    public async Task ServerVariableSetting_WhenToggleDisabled_ShouldStoreLiteralValue()
     {
         string? saved = null;
 
@@ -163,7 +163,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var toggle = cut.FindComponent<RadzenSwitch>();
-        cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => toggle.Instance.Change.InvokeAsync(false));
 
         Assert.Equal("{Name}", saved);
     }
@@ -179,7 +179,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
     }
 
     [Fact]
-    public void PortSetting_WhenChanged_ShouldStoreInvariantNumericString()
+    public async Task PortSetting_WhenChanged_ShouldStoreInvariantNumericString()
     {
         string? saved = null;
 
@@ -189,7 +189,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var numeric = cut.FindComponent<RadzenNumeric<int>>();
-        cut.InvokeAsync(() => numeric.Instance.ValueChanged.InvokeAsync(25570)).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => numeric.Instance.ValueChanged.InvokeAsync(25570));
 
         Assert.Equal("25570", saved);
     }
@@ -225,7 +225,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
     }
 
     [Fact]
-    public void TimezoneSetting_WhenSelected_ShouldEmitValue()
+    public async Task TimezoneSetting_WhenSelected_ShouldEmitValue()
     {
         string? saved = null;
 
@@ -240,7 +240,7 @@ public sealed class GameServerSettingFieldV2Tests : BunitContext
             .Add(p => p.ValueChanged, value => saved = value));
 
         var dropdown = cut.FindComponent<RadzenDropDown<string>>();
-        cut.InvokeAsync(() => dropdown.Instance.ValueChanged.InvokeAsync("America/Chicago")).GetAwaiter().GetResult();
+        await cut.InvokeAsync(() => dropdown.Instance.ValueChanged.InvokeAsync("America/Chicago"));
 
         Assert.Equal("America/Chicago", saved);
     }

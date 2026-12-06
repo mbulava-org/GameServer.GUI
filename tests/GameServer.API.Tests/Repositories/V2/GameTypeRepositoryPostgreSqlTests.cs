@@ -19,8 +19,7 @@ public class GameTypeRepositoryPostgreSqlTests : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        _container = new PostgreSqlBuilder()
-            .WithImage("postgres:17")
+        _container = new PostgreSqlBuilder("postgres:17")
             .WithDatabase($"gameserver_v2_{Guid.NewGuid():N}")
             .WithUsername("gameserver")
             .WithPassword("P@ssw0rd123!")

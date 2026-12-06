@@ -25,7 +25,7 @@ public static class NotificationServiceExtensions
         {
             Severity = severity,
             Summary = summary,
-            Detail = detail,
+            Detail = detail!,
             Duration = durationMilliseconds ?? DefaultDurationMs,
             CloseOnClick = false
         });

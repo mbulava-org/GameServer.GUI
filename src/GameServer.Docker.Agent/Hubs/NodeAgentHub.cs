@@ -147,7 +147,7 @@ namespace GameServer.Docker.Agent.Hubs
             bool follow = true,
             int tailLines = 100,
             bool timestamps = true,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken cancellationToken = default)
+            System.Threading.CancellationToken cancellationToken = default)
         {
             return StreamContainerLogs(serverId, follow, tailLines, timestamps, cancellationToken);
         }
@@ -158,7 +158,7 @@ namespace GameServer.Docker.Agent.Hubs
         public IAsyncEnumerable<object> StreamServerStats(
             string serverId,
             int intervalSeconds = 2,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] System.Threading.CancellationToken cancellationToken = default)
+            System.Threading.CancellationToken cancellationToken = default)
         {
             return StreamContainerStats(serverId, cancellationToken);
         }

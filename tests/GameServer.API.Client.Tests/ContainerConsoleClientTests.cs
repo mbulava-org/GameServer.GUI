@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -19,6 +20,7 @@ namespace GameServer.API.Client.Tests
 {
     public class ContainerConsoleClientTests : IDisposable
     {
+        private readonly IHost _host;
         private readonly TestServer _server;
         private readonly HubConnection _connection;
         private readonly ContainerConsoleClient _client;
@@ -28,22 +30,27 @@ namespace GameServer.API.Client.Tests
         {
             _hub = new FakeAttachHub();
 
-            var builder = new WebHostBuilder()
-                .ConfigureServices(services =>
+            _host = new HostBuilder()
+                .ConfigureWebHost(webBuilder =>
                 {
-                    services.AddSignalR();
-                    services.AddSingleton(_hub);
-                })
-                .Configure(app =>
-                {
-                    app.UseRouting();
-                    app.UseEndpoints(endpoints =>
+                    webBuilder.UseTestServer();
+                    webBuilder.ConfigureServices(services =>
                     {
-                        endpoints.MapHub<FakeAttachHub>("/hubs/attach");
+                        services.AddSignalR();
+                        services.AddSingleton(_hub);
                     });
-                });
-
-            _server = new TestServer(builder);
+                    webBuilder.Configure(app =>
+                    {
+                        app.UseRouting();
+                        app.UseEndpoints(endpoints =>
+                        {
+                            endpoints.MapHub<FakeAttachHub>("/hubs/attach");
+                        });
+                    });
+                })
+                .Build();
+            _host.Start();
+            _server = _host.GetTestServer();
 
             _connection = new HubConnectionBuilder()
                 .WithUrl("http://localhost/hubs/attach", options =>
@@ -146,7 +153,7 @@ namespace GameServer.API.Client.Tests
         public void Dispose()
         {
             _connection.DisposeAsync().AsTask().Wait();
-            _server.Dispose();
+            _host.Dispose();
         }
     }
 

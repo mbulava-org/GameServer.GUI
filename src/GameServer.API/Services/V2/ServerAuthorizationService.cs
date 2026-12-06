@@ -22,7 +22,9 @@ public class ServerAuthorizationService(GameServerV2DbContext context, ILogger<S
             return false;
         }
 
-        return user.IsInRole("Admin");
+        var isAdmin = user.IsInRole("Admin");
+        logger.LogTrace("Evaluated IsAdmin={IsAdmin} for user {UserName}", isAdmin, user.Identity?.Name);
+        return isAdmin;
     }
 
     public async Task<bool> CanViewServerAsync(ClaimsPrincipal? user, string serverId, CancellationToken cancellationToken = default)

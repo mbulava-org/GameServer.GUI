@@ -214,7 +214,7 @@ namespace GameServer.Docker.Agent.Controllers
                 // Create exec instance (non-interactive)
                 var execCreateParams = new ContainerExecCreateParameters
                 {
-                    Cmd = request.Cmd,
+                    Cmd = request.Cmd ?? Array.Empty<string>(),
                     AttachStdout = request.AttachStdout,
                     AttachStderr = request.AttachStderr,
                     AttachStdin = false,  // No stdin for non-interactive
@@ -246,7 +246,7 @@ namespace GameServer.Docker.Agent.Controllers
 
                 return Ok(new Models.ExecResponse
                 {
-                    ExitCode = (int)inspect.ExitCode,
+                    ExitCode = (int)(inspect.ExitCode ?? 0),
                     Output = output.ToString()
                 });
             }

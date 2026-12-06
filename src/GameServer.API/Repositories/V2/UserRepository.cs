@@ -7,6 +7,7 @@ public class UserRepository(GameServerV2DbContext context, ILogger<UserRepositor
 {
     public async Task<UserEntity?> GetByIdAsync(int id, CancellationToken cancellationToken = default)
     {
+        logger.LogTrace("Loading user {UserId}", id);
         return await context.Users
             .Include(u => u.UserGroups)
                 .ThenInclude(ug => ug.Group)

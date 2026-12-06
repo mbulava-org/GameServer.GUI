@@ -144,7 +144,7 @@ public sealed class GameTypeSetupDetectionService(
         return new GameTypeSetupDetectionResultDto
         {
             ImageReference = repositoryReference,
-            VersionTag = normalizedVersionTag,
+            VersionTag = normalizedVersionTag ?? string.Empty,
             ImageDigest = GetImageDigest(repositoryReference, image.RepoDigests),
             Ports = detectedPorts,
             Settings = GetDetectedSettings(image.EnvironmentVariables, detectedPorts),

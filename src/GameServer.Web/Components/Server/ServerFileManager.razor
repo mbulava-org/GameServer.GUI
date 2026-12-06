@@ -824,13 +824,11 @@
         }
 
         var uploadList = new List<UploadProgress>();
-        var isUploading = false;
 
         await DialogService.OpenAsync("Upload Files", ds =>
             @<div>
                 <div class="mb-3">
                     <InputFile OnChange="@(async e => {
-                        isUploading = true;
                         foreach (var file in e.GetMultipleFiles(10))
                         {
                             var progress = new UploadProgress { FileName = file.Name, TotalBytes = file.Size };
@@ -847,7 +845,6 @@
                                 progress.Error = ex.Message;
                             }
                         }
-                        isUploading = false;
                         await LoadFilesAsync();
                     })" multiple />
                 </div>

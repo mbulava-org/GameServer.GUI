@@ -53,7 +53,7 @@
                     <RadzenFormField Text="CPU Reservation (Cores)" Variant="Variant.Outlined" class="w-100">
                         <RadzenNumeric TValue="decimal?"
                                        Value="@Resources.CpuReservationCores"
-                                       ValueChanged="@(val => { Resources.CpuReservationCores = val; NotifyChangedAsync(); })"
+                                       ValueChanged="@(async val => { Resources.CpuReservationCores = val; await NotifyChangedAsync(); })"
                                        Min="0.1m"
                                        Max="128m"
                                        Step="0.25m"
@@ -66,7 +66,7 @@
                     <RadzenFormField Text="CPU Limit (Cores)" Variant="Variant.Outlined" class="w-100">
                         <RadzenNumeric TValue="decimal?"
                                        Value="@Resources.CpuLimitCores"
-                                       ValueChanged="@(val => { Resources.CpuLimitCores = val; NotifyChangedAsync(); })"
+                                       ValueChanged="@(async val => { Resources.CpuLimitCores = val; await NotifyChangedAsync(); })"
                                        Min="0.1m"
                                        Max="128m"
                                        Step="0.25m"
@@ -110,7 +110,7 @@
                         <RadzenFormField Text="Memory Reservation" Variant="Variant.Outlined" class="flex-grow-1">
                             <RadzenNumeric TValue="decimal?"
                                            Value="@Resources.MemoryReservationValue"
-                                           ValueChanged="@(val => { Resources.MemoryReservationValue = val; NotifyChangedAsync(); })"
+                                           ValueChanged="@(async val => { Resources.MemoryReservationValue = val; await NotifyChangedAsync(); })"
                                            Min="1m"
                                            Step="128m"
                                            Placeholder="e.g. 2048"
@@ -119,7 +119,7 @@
                         <RadzenFormField Text="Unit" Variant="Variant.Outlined" Style="width: 80px;">
                             <RadzenDropDown TValue="string"
                                             Value="@Resources.MemoryReservationUnit"
-                                            ValueChanged="@(val => { Resources.MemoryReservationUnit = val ?? "MB"; NotifyChangedAsync(); })"
+                                            ValueChanged="@(async val => { Resources.MemoryReservationUnit = val ?? "MB"; await NotifyChangedAsync(); })"
                                             Data="@GameTypeRevisionResourcesDraftRules.MemoryUnits"
                                             class="w-100" />
                         </RadzenFormField>
@@ -131,7 +131,7 @@
                         <RadzenFormField Text="Memory Limit" Variant="Variant.Outlined" class="flex-grow-1">
                             <RadzenNumeric TValue="decimal?"
                                            Value="@Resources.MemoryLimitValue"
-                                           ValueChanged="@(val => { Resources.MemoryLimitValue = val; NotifyChangedAsync(); })"
+                                           ValueChanged="@(async val => { Resources.MemoryLimitValue = val; await NotifyChangedAsync(); })"
                                            Min="1m"
                                            Step="128m"
                                            Placeholder="e.g. 4096"
@@ -140,7 +140,7 @@
                         <RadzenFormField Text="Unit" Variant="Variant.Outlined" Style="width: 80px;">
                             <RadzenDropDown TValue="string"
                                             Value="@Resources.MemoryLimitUnit"
-                                            ValueChanged="@(val => { Resources.MemoryLimitUnit = val ?? "MB"; NotifyChangedAsync(); })"
+                                            ValueChanged="@(async val => { Resources.MemoryLimitUnit = val ?? "MB"; await NotifyChangedAsync(); })"
                                             Data="@GameTypeRevisionResourcesDraftRules.MemoryUnits"
                                             class="w-100" />
                         </RadzenFormField>
@@ -179,7 +179,7 @@
                     <RadzenFormField Text="PIDs Limit (Process Count)" Variant="Variant.Outlined" class="w-100">
                         <RadzenNumeric TValue="long?"
                                        Value="@Resources.PidsLimit"
-                                       ValueChanged="@(val => { Resources.PidsLimit = val; NotifyChangedAsync(); })"
+                                       ValueChanged="@(async val => { Resources.PidsLimit = val; await NotifyChangedAsync(); })"
                                        Min="10"
                                        Max="100000"
                                        Placeholder="e.g. 500"
@@ -191,7 +191,7 @@
                     <RadzenFormField Text="Max Replicas Per Node" Variant="Variant.Outlined" class="w-100">
                         <RadzenNumeric TValue="ulong?"
                                        Value="@Resources.MaxReplicasPerNode"
-                                       ValueChanged="@(val => { Resources.MaxReplicasPerNode = val; NotifyChangedAsync(); })"
+                                       ValueChanged="@(async val => { Resources.MaxReplicasPerNode = val; await NotifyChangedAsync(); })"
                                        Min="1"
                                        Max="100"
                                        Placeholder="e.g. 1"
@@ -301,7 +301,7 @@
                                 <RadzenDropDown TValue="string"
                                                 Data="@GameTypeRevisionResourcesDraftRules.CommonConstraintTargets"
                                                 Value="@constraint.TargetType"
-                                                ValueChanged="@(val => { constraint.TargetType = val ?? "node.role"; NotifyChangedAsync(); })"
+                                                ValueChanged="@(async val => { constraint.TargetType = val ?? "node.role"; await NotifyChangedAsync(); })"
                                                 class="w-100" />
                                 @if (constraint.TargetType == "custom")
                                 {
@@ -315,7 +315,7 @@
                                 <RadzenDropDown TValue="string"
                                                 Data="@GameTypeRevisionResourcesDraftRules.ConstraintOperators"
                                                 Value="@constraint.Operator"
-                                                ValueChanged="@(val => { constraint.Operator = val ?? "=="; NotifyChangedAsync(); })"
+                                                ValueChanged="@(async val => { constraint.Operator = val ?? "=="; await NotifyChangedAsync(); })"
                                                 class="w-100" />
                             </td>
                             <td>

@@ -68,7 +68,7 @@ public class GameServerDeploymentServiceTests
     {
         var spec1 = CreateSampleSpec("val1", "gameserver_overlay");
         var spec2 = CreateSampleSpec("val1", "gameserver_overlay");
-        spec2.TaskTemplate.ContainerSpec.DNSConfig = new DNSConfig
+        spec2.TaskTemplate!.ContainerSpec!.DNSConfig = new DNSConfig
         {
             Nameservers = new List<string> { "1.1.1.1" }
         };
@@ -83,7 +83,7 @@ public class GameServerDeploymentServiceTests
     {
         var spec1 = CreateSampleSpec("val1", "gameserver_overlay");
         var spec2 = CreateSampleSpec("val1", "gameserver_overlay");
-        spec2.TaskTemplate.ContainerSpec.User = "1001:1001";
+        spec2.TaskTemplate!.ContainerSpec!.User = "1001:1001";
 
         var changed = GameServerDeploymentService.HasSpecChanged(spec1, spec2);
 

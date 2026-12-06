@@ -97,7 +97,8 @@ public class DockerModelSerializationTests
         // Assert - All critical properties must be preserved
         Assert.NotNull(deserializedService);
         Assert.Equal(originalService.ID, deserializedService.ID);
-        Assert.Equal(originalService.Version.Index, deserializedService.Version.Index);
+        Assert.NotNull(deserializedService.Version);
+        Assert.Equal(originalService.Version.Index, deserializedService.Version!.Index);
 
         // CRITICAL: Spec must not be null!
         Assert.NotNull(deserializedService.Spec);

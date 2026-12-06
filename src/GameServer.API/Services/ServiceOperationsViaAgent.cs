@@ -50,21 +50,23 @@ namespace GameServer.API.Services
                 managerAgent.NodeName);
 
             // Convert ServiceCreateParameters to agent API format
+            var taskTemplate = parameters.Service.TaskTemplate;
+            var containerSpec = taskTemplate?.ContainerSpec;
             var request = new
             {
                 ServiceName = parameters.Service.Name,
-                Image = parameters.Service.TaskTemplate.ContainerSpec.Image,
+                Image = containerSpec?.Image,
                 Labels = parameters.Service.Labels ?? new Dictionary<string, string>(),
-                Env = ParseEnvironmentVariables(parameters.Service.TaskTemplate.ContainerSpec.Env),
+                Env = ParseEnvironmentVariables(containerSpec?.Env),
                 Ports = ConvertPortConfigs(parameters.Service.EndpointSpec?.Ports),
-                Mounts = ConvertMounts(parameters.Service.TaskTemplate.ContainerSpec.Mounts),
-                Resources = ConvertResources(parameters.Service.TaskTemplate.Resources),
-                RestartPolicy = ConvertRestartPolicy(parameters.Service.TaskTemplate.RestartPolicy),
-                Placement = ConvertPlacement(parameters.Service.TaskTemplate.Placement),
-                Networks = parameters.Service.TaskTemplate.Networks?.Select(n => n.Target).ToList() ?? new List<string>(),
-                TTY = parameters.Service.TaskTemplate.ContainerSpec.TTY,
-                DnsNameservers = parameters.Service.TaskTemplate.ContainerSpec.DNSConfig?.Nameservers?.ToList(),
-                User = parameters.Service.TaskTemplate.ContainerSpec.User
+                Mounts = ConvertMounts(containerSpec?.Mounts),
+                Resources = ConvertResources(taskTemplate?.Resources),
+                RestartPolicy = ConvertRestartPolicy(taskTemplate?.RestartPolicy),
+                Placement = ConvertPlacement(taskTemplate?.Placement),
+                Networks = taskTemplate?.Networks?.Where(n => !string.IsNullOrWhiteSpace(n.Target)).Select(n => n.Target!).ToList() ?? new List<string>(),
+                TTY = containerSpec?.TTY ?? false,
+                DnsNameservers = containerSpec?.DNSConfig?.Nameservers?.ToList(),
+                User = containerSpec?.User
             };
 
             var httpClient = _httpClientFactory.CreateClient();

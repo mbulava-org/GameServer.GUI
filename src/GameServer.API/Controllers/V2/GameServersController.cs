@@ -29,6 +29,7 @@ public sealed class GameServersController(
     [ProducesResponseType(200, Type = typeof(IEnumerable<GameServerListItemDto>))]
     public async Task<ActionResult<IReadOnlyList<GameServerListItemDto>>> GetAll([FromQuery] bool includeDeleted = false, CancellationToken cancellationToken = default)
     {
+        _ = nodeAgentClient;
         logger.LogDebug("Getting V2 game servers (IncludeDeleted={IncludeDeleted})", includeDeleted);
         var servers = await queryService.GetListAsync(includeDeleted, cancellationToken);
         if (serverAuthorizationService is not null)
@@ -771,7 +772,7 @@ public sealed class GameServersController(
                     {
                         var containerId = task.Status?.ContainerStatus?.ContainerID;
                         var instanceId = !string.IsNullOrWhiteSpace(containerId) ? containerId : task.ID;
-                        var state = task.Status?.State.ToString().ToLowerInvariant() ?? "unknown";
+                        var state = task.Status?.State.ToString()?.ToLowerInvariant() ?? "unknown";
                         var isCurrent = !hasActive && (state is "running" or "starting" or "ready" or "preparing");
                         if (isCurrent)
                         {
@@ -785,7 +786,7 @@ public sealed class GameServersController(
                             ContainerId = containerId,
                             NodeId = task.NodeID,
                             State = state,
-                            DesiredState = task.DesiredState.ToString().ToLowerInvariant(),
+                            DesiredState = task.DesiredState.ToString()?.ToLowerInvariant() ?? "unknown",
                             CreatedAt = task.CreatedAt,
                             UpdatedAt = task.UpdatedAt,
                             IsCurrent = isCurrent,

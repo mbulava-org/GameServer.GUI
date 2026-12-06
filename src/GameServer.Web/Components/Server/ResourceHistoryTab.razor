@@ -631,38 +631,6 @@
     {
         if (points.Count == 0) return;
 
-        var minTime = points[0].Timestamp;
-        var maxTime = points[^1].Timestamp;
-        var totalSpan = maxTime - minTime;
-
-        TimeSpan step;
-        string format;
-        if (totalSpan <= TimeSpan.FromHours(1))
-        {
-            step = TimeSpan.FromMinutes(5);
-            format = "HH:mm";
-        }
-        else if (totalSpan <= TimeSpan.FromHours(6))
-        {
-            step = TimeSpan.FromMinutes(30);
-            format = "HH:mm";
-        }
-        else if (totalSpan <= TimeSpan.FromHours(48))
-        {
-            step = TimeSpan.FromHours(1);
-            format = "HH:00";
-        }
-        else if (totalSpan <= TimeSpan.FromDays(7))
-        {
-            step = TimeSpan.FromHours(6);
-            format = "MM/dd HH:mm";
-        }
-        else
-        {
-            step = TimeSpan.FromDays(1);
-            format = "MM/dd";
-        }
-
         // Every point MUST have a unique category value, otherwise
         // RadzenCategoryAxis collapses points that share a label onto
         // the same x-position, producing overlapping "sweeps" back to 0.

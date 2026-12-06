@@ -72,7 +72,10 @@ public sealed class GameServerValidationService
         var issues = new List<GameServerValidationIssueDto>();
         ValidateCoreFields(request, issues);
         ValidateVolumeLayout(request.VolumeBindingLayout, issues);
-        ValidateConfigurationOptions(request.DockerVolumeOptions, "docker-volume-options", issues);
+#pragma warning disable CS0618 // Preserve backwards-compatible validation/echo of legacy DockerVolumeOptions
+        var dockerVolumeOptions = request.DockerVolumeOptions;
+#pragma warning restore CS0618
+        ValidateConfigurationOptions(dockerVolumeOptions, "docker-volume-options", issues);
         ValidateConfigurationOptions(request.NetworkOptions, "network-options", issues);
 
         var gameTypes = await gameTypeRepository.GetAllAsync(includeInactive: true).ConfigureAwait(false);
@@ -84,7 +87,7 @@ public sealed class GameServerValidationService
             issues.Add(CreateIssue("RevisionNotFound", $"GameTypeRevision '{request.GameTypeRevisionId}' was not found.", "gameTypeRevisionId"));
             return new GameServerResolutionContext
             {
-                Result = CreateResult(issues, request.DockerVolumeOptions, request.NetworkOptions)
+                Result = CreateResult(issues, dockerVolumeOptions, request.NetworkOptions)
             };
         }
 
@@ -119,7 +122,7 @@ public sealed class GameServerValidationService
                 ResolvedPorts = resolvedPorts,
                 ResolvedVolumes = resolvedVolumes,
                 ResolvedWebHosts = resolvedWebHosts,
-                DockerVolumeOptions = request.DockerVolumeOptions,
+                DockerVolumeOptions = dockerVolumeOptions,
                 NetworkOptions = request.NetworkOptions
             }
         };
@@ -773,7 +776,10 @@ public sealed class GameServerValidationService
 
             foreach (var endpointPort in service.Endpoint?.Ports ?? [])
             {
-                occupiedPorts.Add(BuildPortKey((int)endpointPort.PublishedPort, endpointPort.Protocol));
+                if (endpointPort.PublishedPort.HasValue)
+                {
+                    occupiedPorts.Add(BuildPortKey((int)endpointPort.PublishedPort.Value, endpointPort.Protocol));
+                }
             }
         }
         }

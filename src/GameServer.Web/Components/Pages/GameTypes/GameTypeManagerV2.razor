@@ -302,6 +302,7 @@
 
     private void OnRowDoubleClick(DataGridRowMouseEventArgs<GameTypeListItem> args)
     {
+        if (args.Data is null) return;
         Navigation.NavigateTo($"/gametypes-v2/{Uri.EscapeDataString(args.Data.Key)}");
     }
 

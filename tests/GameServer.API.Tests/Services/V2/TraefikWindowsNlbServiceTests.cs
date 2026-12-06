@@ -144,14 +144,14 @@ public class TraefikWindowsNlbServiceTests
                 ]));
 
             Assert.NotNull(capturedUpdate);
-            var updatedArgs = capturedUpdate!.Service.TaskTemplate.ContainerSpec.Args;
+            var updatedArgs = capturedUpdate!.Service.TaskTemplate!.ContainerSpec!.Args!;
             Assert.Contains("--entrypoints.web.address=:80", updatedArgs);
             Assert.Contains("--entrypoints.websecure.address=:443", updatedArgs);
             Assert.Contains("--entrypoints.udp-7777.address=:7777/udp", updatedArgs);
             Assert.Contains("--entrypoints.udp-27015.address=:27015/udp", updatedArgs);
             Assert.Contains("--entrypoints.tcp-25575.address=:25575/tcp", updatedArgs);
 
-            var updatedPorts = capturedUpdate.Service.EndpointSpec.Ports;
+            var updatedPorts = capturedUpdate.Service.EndpointSpec!.Ports!;
             Assert.Contains(updatedPorts, p => p.PublishedPort == 80 && p.Protocol == "tcp");
             Assert.Contains(updatedPorts, p => p.PublishedPort == 443 && p.Protocol == "tcp");
             Assert.Contains(updatedPorts, p => p.PublishedPort == 7777 && p.TargetPort == 7777 && p.Protocol == "udp");
@@ -263,11 +263,11 @@ public class TraefikWindowsNlbServiceTests
             await service.RemoveRouteAsync("aska-01");
 
             Assert.NotNull(capturedUpdate);
-            var updatedArgs = capturedUpdate!.Service.TaskTemplate.ContainerSpec.Args;
+            var updatedArgs = capturedUpdate!.Service.TaskTemplate!.ContainerSpec!.Args!;
             Assert.Contains("--entrypoints.web.address=:80", updatedArgs);
             Assert.DoesNotContain(updatedArgs, a => a.Contains("udp-7777"));
 
-            var updatedPorts = capturedUpdate.Service.EndpointSpec.Ports;
+            var updatedPorts = capturedUpdate.Service.EndpointSpec!.Ports!;
             Assert.Contains(updatedPorts, p => p.PublishedPort == 80 && p.Protocol == "tcp");
             Assert.DoesNotContain(updatedPorts, p => p.PublishedPort == 7777 && p.Protocol == "udp");
 
