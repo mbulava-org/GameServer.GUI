@@ -75,6 +75,7 @@ public sealed class GameServerDeploymentService(
                     }
                 }
 
+                await ApplyWindowsBepInExAsync(winAgent.InternalUrl, server.ServerId, launchPlan.BepInExInstallRequest, cancellationToken).ConfigureAwait(false);
                 await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                 await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
             }
@@ -159,6 +160,7 @@ public sealed class GameServerDeploymentService(
 
                 var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
 
+                await ApplyWindowsBepInExAsync(winAgent.InternalUrl, server.ServerId, launchPlan.BepInExInstallRequest, cancellationToken).ConfigureAwait(false);
                 await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                 var started = await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
 
@@ -177,6 +179,7 @@ public sealed class GameServerDeploymentService(
                             $"SteamCMD installation failed for server '{serverId}' (AppId {launchPlan.SteamInstallRequest.AppId}): {installResult?.Message ?? "Windows Agent did not return a valid result."}");
                     }
 
+                    await ApplyWindowsBepInExAsync(winAgent.InternalUrl, server.ServerId, launchPlan.BepInExInstallRequest, cancellationToken).ConfigureAwait(false);
                     await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                     await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
                 }
@@ -300,6 +303,7 @@ public sealed class GameServerDeploymentService(
                     await ConfigureWindowsNlbForwardingAsync(server, gameType, revision, winAgent, effectiveSettings, cancellationToken).ConfigureAwait(false);
 
                     var launchPlan = WindowsServerLaunchPlanner.Build(server, gameType, revision, effectiveSettings);
+                    await ApplyWindowsBepInExAsync(winAgent.InternalUrl, server.ServerId, launchPlan.BepInExInstallRequest, cancellationToken).ConfigureAwait(false);
                     await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                     await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
                 }
@@ -477,6 +481,7 @@ public sealed class GameServerDeploymentService(
                     }
                 }
 
+                await ApplyWindowsBepInExAsync(winAgent.InternalUrl, server.ServerId, launchPlan.BepInExInstallRequest, cancellationToken).ConfigureAwait(false);
                 await WriteWindowsConfigFilesAsync(winAgent.InternalUrl, server.ServerId, launchPlan.GeneratedConfigFiles, cancellationToken).ConfigureAwait(false);
                 await windowsAgentOperations.StartServerAsync(winAgent.InternalUrl, launchPlan.StartRequest, cancellationToken).ConfigureAwait(false);
             }
@@ -878,6 +883,33 @@ public sealed class GameServerDeploymentService(
         var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
         return allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
             ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task ApplyWindowsBepInExAsync(
+        string agentUrl,
+        string serverId,
+        WindowsBepInExInstallRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (windowsAgentOperations is null || request is null)
+        {
+            return;
+        }
+
+        logger.LogInformation("Applying BepInEx configuration (Enabled={Enabled}) for Windows server {ServerId} on {AgentUrl}",
+            request.Enabled, serverId, agentUrl);
+
+        var result = await windowsAgentOperations
+            .InstallBepInExAsync(agentUrl, request, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result is null || !result.Success)
+        {
+            throw new InvalidOperationException(
+                $"BepInEx setup failed for Windows server '{serverId}': {result?.Message ?? "Windows Agent did not return a valid result."}");
+        }
+
+        logger.LogInformation("BepInEx configuration completed for Windows server {ServerId}: {Message}", serverId, result.Message);
     }
 
     private async Task WriteWindowsConfigFilesAsync(

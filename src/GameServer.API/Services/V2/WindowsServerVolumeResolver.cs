@@ -110,6 +110,8 @@ public static class WindowsServerVolumeResolver
                 settingKey: AskaPresetsDirectorySettingKey,
                 description: "ASKA custom world customization presets directory (used when mode = custom).");
 
+            AddBepInExVolumesIfEnabled(AddVolume, serverRootPath, effectiveSettings);
+
             return volumes;
         }
 
@@ -143,7 +145,56 @@ public static class WindowsServerVolumeResolver
                 description: "Windows game server saves directory.");
         }
 
+        AddBepInExVolumesIfEnabled(AddVolume, serverRootPath, effectiveSettings);
+
         return volumes;
+    }
+
+    private static void AddBepInExVolumesIfEnabled(
+        Action<string, string, string, string, string> addVolume,
+        string serverRootPath,
+        IReadOnlyDictionary<string, string?> effectiveSettings)
+    {
+        if (!IsSettingEnabled(effectiveSettings, WindowsServerLaunchPlanner.BepInExEnabledSettingKey))
+        {
+            return;
+        }
+
+        var pluginsPath = CombineUnderServerRoot(serverRootPath, @"BepInEx\plugins");
+        var configPath = CombineUnderServerRoot(serverRootPath, @"BepInEx\config");
+
+        addVolume(
+            "/bepinex-plugins",
+            "mods",
+            pluginsPath,
+            WindowsServerLaunchPlanner.BepInExEnabledSettingKey,
+            "BepInEx plugins folder (upload server-side mod .dll files here).");
+
+        addVolume(
+            "/bepinex-config",
+            "config",
+            configPath,
+            WindowsServerLaunchPlanner.BepInExEnabledSettingKey,
+            "BepInEx framework and plugin configuration (.cfg) files.");
+    }
+
+    private static string CombineUnderServerRoot(string serverRootPath, string relativeWindowsSubPath)
+    {
+        if (string.IsNullOrWhiteSpace(serverRootPath) ||
+            string.Equals(serverRootPath, InstanceRootToken, StringComparison.OrdinalIgnoreCase))
+        {
+            return relativeWindowsSubPath;
+        }
+
+        return $"{serverRootPath.TrimEnd('\\', '/')}\\{relativeWindowsSubPath.TrimStart('\\', '/')}";
+    }
+
+    private static bool IsSettingEnabled(IReadOnlyDictionary<string, string?> settings, string key)
+    {
+        var raw = GetTrimmedOrNull(settings, key);
+        return string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(raw, "1", StringComparison.Ordinal)
+            || string.Equals(raw, "yes", StringComparison.OrdinalIgnoreCase);
     }
 
     public static IReadOnlyList<GameServerResolvedVolumeDto> ResolveVolumeDtos(

@@ -541,6 +541,66 @@ public class WindowsServerLaunchPlannerTests
         Assert.Contains(savedServer.Volumes, v => v.ContainerPath == "/saves" && v.VolumeName == WindowsServerVolumeResolver.AskaDefaultSaveDirectory);
     }
 
+    [Fact]
+    public async Task DeployAsync_ForAskaWindowWithBepInExEnabled_InstallsBepInExAndExposesBepInExVolumes()
+    {
+        var (server, gameType, revision, _) = CreateAskaFixture();
+        gameType = gameType with { Key = WindowsServerLaunchPlanner.AskaWindowGameTypeKey, Revisions = [revision] };
+        server = server with
+        {
+            Settings =
+            [
+                .. server.Settings,
+                new GameServerSettingModel { SettingKey = WindowsServerLaunchPlanner.BepInExEnabledSettingKey, Value = "true" },
+                new GameServerSettingModel { SettingKey = WindowsServerLaunchPlanner.BepInExDownloadUrlSettingKey, Value = "https://builds.bepinex.dev/projects/bepinex_be/738/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.738.zip" }
+            ]
+        };
+
+        GameServerModel? savedServer = null;
+        var serverRepo = new Mock<IGameServerRepository>();
+        serverRepo.Setup(r => r.GetByServerIdAsync("aska-01")).ReturnsAsync(server);
+        serverRepo.Setup(r => r.UpdateAsync(It.IsAny<GameServerModel>()))
+            .Callback<GameServerModel>(s => savedServer = s)
+            .ReturnsAsync((GameServerModel s) => s);
+
+        var gameTypeRepo = new Mock<IGameTypeRepository>();
+        gameTypeRepo.Setup(r => r.GetAllAsync(true)).ReturnsAsync([gameType]);
+
+        var discovery = new Mock<INodeAgentDiscovery>();
+        discovery.Setup(d => d.GetAgentForServerAsync("aska-01")).ReturnsAsync((NodeAgentEndpoint?)null);
+        discovery.Setup(d => d.DiscoverAgentsAsync()).ReturnsAsync([
+            new NodeAgentEndpoint { NodeId = "win-node", InternalUrl = "http://win-host:5180", HostType = "windows", IsHealthy = true }
+        ]);
+
+        var callOrder = new List<string>();
+        var winOps = new Mock<IWindowsAgentOperations>();
+        winOps.Setup(o => o.InstallOrUpdateSteamAppAsync("http://win-host:5180", It.IsAny<WindowsSteamAppInstallRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("steamcmd"))
+            .ReturnsAsync(new WindowsSteamCmdJobResult { Success = true, AppId = 3246670 });
+        winOps.Setup(o => o.InstallBepInExAsync("http://win-host:5180", It.Is<WindowsBepInExInstallRequest>(r =>
+                r.Enabled &&
+                r.ServerId == "aska-01" &&
+                r.DownloadUrl == "https://builds.bepinex.dev/projects/bepinex_be/738/BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.738.zip"), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("bepinex"))
+            .ReturnsAsync(new WindowsBepInExInstallResult { Success = true, Installed = true, Enabled = true });
+        winOps.Setup(o => o.WriteServerFileAsync("http://win-host:5180", "aska-01", "server properties.txt", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("config"))
+            .ReturnsAsync(true);
+        winOps.Setup(o => o.StartServerAsync("http://win-host:5180", It.IsAny<WindowsStartServerRequest>(), It.IsAny<CancellationToken>()))
+            .Callback(() => callOrder.Add("start"))
+            .ReturnsAsync(new WindowsProcessInfo { ServerId = "aska-01", Status = "Running", ProcessId = 1000 });
+
+        var serviceOps = new Mock<IServiceOperations>(MockBehavior.Strict);
+        var deploymentService = CreateDeploymentService(serverRepo.Object, gameTypeRepo.Object, serviceOps.Object, winOps.Object, discovery.Object);
+
+        await deploymentService.DeployAsync("aska-01");
+
+        Assert.Equal(["steamcmd", "bepinex", "config", "start"], callOrder);
+        Assert.NotNull(savedServer);
+        Assert.Contains(savedServer!.Volumes, v => v.ContainerPath == "/bepinex-plugins" && v.Usage == "mods" && v.VolumeName == @"BepInEx\plugins");
+        Assert.Contains(savedServer.Volumes, v => v.ContainerPath == "/bepinex-config" && v.Usage == "config" && v.VolumeName == @"BepInEx\config");
+    }
+
     private static GameServerDeploymentService CreateDeploymentService(
         IGameServerRepository serverRepo,
         IGameTypeRepository gameTypeRepo,

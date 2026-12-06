@@ -115,6 +115,32 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<WindowsSteamCmdJobResult>(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<WindowsBepInExInstallResult?> InstallBepInExAsync(
+        string agentUrl,
+        WindowsBepInExInstallRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var client = CreateClient(agentUrl, timeout: TimeSpan.FromMinutes(5));
+        var response = await client.PostAsJsonAsync("api/mods/bepinex/install", request, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            logger.LogWarning("Failed to install/configure BepInEx for server {ServerId} on Windows agent {Url}. Status={StatusCode}, Error={Error}",
+                request.ServerId, agentUrl, response.StatusCode, error);
+            return new WindowsBepInExInstallResult
+            {
+                Success = false,
+                Enabled = request.Enabled,
+                Message = $"Windows Agent returned {(int)response.StatusCode}: {error}"
+            };
+        }
+
+        return await response.Content.ReadFromJsonAsync<WindowsBepInExInstallResult>(cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<bool> WriteServerFileAsync(
         string agentUrl,
         string serverId,

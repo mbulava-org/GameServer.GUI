@@ -15,7 +15,7 @@ public class SamplePortableGameTypePackageTests
     [InlineData("minecraft-bedrock.portable.json", "minecraft-bedrock", "itzg/minecraft-bedrock-server")]
     [InlineData("minecraft-java.portable.json", "minecraft-java", "itzg/minecraft-server")]
     [InlineData("conan-exiles-dedicated.portable.json", "conan-exiles-dedicated", "othrayte/docker-conanexiles")]
-    [InlineData("aska-dedicated.portable.json", "aska-dedicated", "AskaServer.exe")]
+    [InlineData("aska-window.portable.json", "aska-window", "AskaServer.exe")]
     public void SamplePackage_DeserializesCorrectly(string fileName, string expectedKey, string expectedImage)
     {
         // Arrange
@@ -55,6 +55,7 @@ public class SamplePortableGameTypePackageTests
         {
             Assert.Empty(revision.Volumes);
             Assert.Contains(revision.SettingDefinitions, s => string.Equals(s.Metadata?.Category, "Storage", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(revision.SettingDefinitions, s => string.Equals(s.SettingKey, "BEPINEX_ENABLED", StringComparison.OrdinalIgnoreCase));
         }
         else
         {

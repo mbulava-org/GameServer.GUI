@@ -1,9 +1,9 @@
 {
   "formatVersion": "1.0",
   "gameType": {
-    "key": "aska-dedicated",
-    "displayName": "ASKA Dedicated Server",
-    "description": "Portable V2 GameType import for the Windows-based ASKA Dedicated Server. Provisions the SteamCMD app update (App ID 3246670 using Steam GSLT auth token generated for base App ID 1898300), generates server properties.txt configuration, and derives browsable Windows File Manager paths (install root, config, Unity LocalLow world saves, and custom presets) directly from server settings without Docker mount types.",
+    "key": "aska-window",
+    "displayName": "ASKA Dedicated Server (Windows)",
+    "description": "Portable V2 GameType import for the Windows-based ASKA Dedicated Server (SteamCMD App ID 3246670). Supports optional automated BepInEx 6 (Unity IL2CPP win-x64) installation, generates server properties.txt configuration, and derives browsable Windows File Manager paths (install root, config, BepInEx plugins/config, Unity LocalLow world saves, and custom presets) directly from server settings without Docker mount types.",
     "type": "windows",
     "documentationUrl": "https://steamcommunity.com/app/1898300/discussions/0/",
     "isActive": true,
@@ -13,7 +13,7 @@
         "versionTag": "latest",
         "imageReference": "AskaServer.exe",
         "enableTTY": false,
-        "notes": "Configured for Windows Host Agent with SteamCMD App ID 3246670. Requires Steam GSLT token created for App ID 1898300 from https://steamcommunity.com/dev/managegameservers. Storage directories (install root, properties file, LocalLow saves, and custom world presets) are configured via Storage settings and exposed in the File Manager without Docker mount mappings.",
+        "notes": "Configured for Windows Host Agent with SteamCMD App ID 3246670 and optional BepInEx 6 (Unity IL2CPP win-x64) direct download/unzip. Requires Steam GSLT token created for App ID 1898300 from https://steamcommunity.com/dev/managegameservers. Storage directories (install root, properties file, LocalLow saves, custom presets, and BepInEx plugins/config when enabled) are configured via settings and exposed in the File Manager without Docker mount mappings.",
         "isPublished": false,
         "ports": [
           {
@@ -125,6 +125,40 @@
               "category": "Storage",
               "isRequired": false,
               "placeholder": "%USERPROFILE%\\AppData\\LocalLow\\Sand Sailor Studio\\Aska\\data\\WorldCustomizationPresets"
+            }
+          },
+          {
+            "settingKey": "BEPINEX_ENABLED",
+            "defaultValue": "true",
+            "description": "Enable BepInEx 6 (Unity IL2CPP win-x64) mod loader for ASKA Dedicated Server. When enabled, the Windows Agent downloads and extracts the BepInEx zip directly into the server root (where AskaServer.exe lives), sets doorstop_config.ini enabled=true, and exposes /bepinex-plugins and /bepinex-config in the File Manager.",
+            "displayOrder": 8,
+            "metadata": {
+              "dataType": "boolean",
+              "category": "Modding",
+              "isRequired": false
+            }
+          },
+          {
+            "settingKey": "BEPINEX_DOWNLOAD_URL",
+            "defaultValue": "https://github.com/BepInEx/BepInEx/releases/download/v6.0.0-pre.2/BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip",
+            "description": "Direct HTTP/HTTPS download URL for the BepInEx 6 Unity IL2CPP win-x64 .zip archive (GitHub release, builds.bepinex.dev bleeding-edge zip, or Thunderstore/Nexus BepInExPack IL2CPP zip). Nested BepInExPack/ subfolders are automatically unwrapped into the server root while preserving existing BepInEx/plugins and BepInEx/config.",
+            "displayOrder": 9,
+            "metadata": {
+              "dataType": "string",
+              "category": "Modding",
+              "isRequired": false,
+              "placeholder": "https://builds.bepinex.dev/projects/bepinex_be/.../BepInEx-Unity.IL2CPP-win-x64-*.zip"
+            }
+          },
+          {
+            "settingKey": "BEPINEX_FORCE_REINSTALL",
+            "defaultValue": "false",
+            "description": "Force re-downloading and re-extracting BepInEx on deploy/update even if the same download URL is already installed. Existing BepInEx/plugins and BepInEx/config files are preserved.",
+            "displayOrder": 10,
+            "metadata": {
+              "dataType": "boolean",
+              "category": "Modding",
+              "isRequired": false
             }
           },
           {

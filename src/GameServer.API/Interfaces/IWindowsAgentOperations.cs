@@ -38,6 +38,12 @@ public interface IWindowsAgentOperations
     Task<WindowsSteamCmdJobResult?> InstallOrUpdateSteamAppAsync(string agentUrl, WindowsSteamAppInstallRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Installs, updates, or enables/disables BepInEx in a Windows game server's installation directory.
+    /// </summary>
+    Task<WindowsBepInExInstallResult?> InstallBepInExAsync(string agentUrl, WindowsBepInExInstallRequest request, CancellationToken cancellationToken = default)
+        => Task.FromResult<WindowsBepInExInstallResult?>(null);
+
+    /// <summary>
     /// Writes or overwrites a text file inside a server's managed directory on the specified Windows Agent.
     /// </summary>
     Task<bool> WriteServerFileAsync(string agentUrl, string serverId, string subPath, string content, CancellationToken cancellationToken = default);
@@ -139,4 +145,23 @@ public sealed record WindowsPortUsage
     [JsonPropertyName("inUse")]
     public bool IsInUse { get; init; }
     public string? LocalAddress { get; init; }
+}
+
+public sealed record WindowsBepInExInstallRequest
+{
+    public string? ServerId { get; init; }
+    public string? InstallDirectory { get; init; }
+    public bool Enabled { get; init; } = true;
+    public string? DownloadUrl { get; init; }
+    public bool ForceReinstall { get; init; }
+}
+
+public sealed record WindowsBepInExInstallResult
+{
+    public bool Success { get; init; }
+    public bool Installed { get; init; }
+    public bool SkippedDownload { get; init; }
+    public bool Enabled { get; init; }
+    public string InstallDirectory { get; init; } = string.Empty;
+    public string Message { get; init; } = string.Empty;
 }

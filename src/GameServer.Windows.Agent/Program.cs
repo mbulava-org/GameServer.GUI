@@ -38,6 +38,7 @@ builder.Services.Configure<WindowsAgentOptions>(builder.Configuration.GetSection
 // Core services
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<ISteamCmdService, SteamCmdService>();
+builder.Services.AddSingleton<IBepInExInstallerService, BepInExInstallerService>();
 builder.Services.AddSingleton<IGameProcessManager, GameProcessManager>();
 builder.Services.AddSingleton<IWindowsPortService, WindowsPortService>();
 builder.Services.AddSingleton<IWindowsResourceMonitor, WindowsResourceMonitor>();

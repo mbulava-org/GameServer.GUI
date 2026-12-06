@@ -11,18 +11,24 @@ public sealed record WindowsGeneratedFile(string SubPath, string Content, string
 public sealed record WindowsServerLaunchPlan(
     WindowsSteamAppInstallRequest? SteamInstallRequest,
     IReadOnlyList<WindowsGeneratedFile> GeneratedConfigFiles,
-    WindowsStartServerRequest StartRequest);
+    WindowsStartServerRequest StartRequest,
+    WindowsBepInExInstallRequest? BepInExInstallRequest = null);
 
 /// <summary>
 /// Translates a V2 Windows GameServer and its effective settings into a SteamCMD install request,
-/// generated configuration files (such as ASKA's <c>server properties.txt</c>), and a launch request
-/// for <c>GameServer.Windows.Agent</c>.
+/// optional BepInEx install request, generated configuration files (such as ASKA's <c>server properties.txt</c>),
+/// and a launch request for <c>GameServer.Windows.Agent</c>.
 /// </summary>
 public static class WindowsServerLaunchPlanner
 {
     public const string AskaGameTypeKey = "aska-dedicated";
+    public const string AskaWindowGameTypeKey = "aska-window";
     public const string AskaPropertiesFileName = "server properties.txt";
     public const string AskaDefaultRuntimeSteamAppId = "1898300";
+    public const string DefaultAskaBepInExDownloadUrl = "https://github.com/BepInEx/BepInEx/releases/download/v6.0.0-pre.2/BepInEx-Unity.IL2CPP-win-x64-6.0.0-pre.2.zip";
+    public const string BepInExEnabledSettingKey = "BEPINEX_ENABLED";
+    public const string BepInExDownloadUrlSettingKey = "BEPINEX_DOWNLOAD_URL";
+    public const string BepInExForceReinstallSettingKey = "BEPINEX_FORCE_REINSTALL";
 
     public static WindowsServerLaunchPlan Build(
         GameServerModel server,
@@ -122,7 +128,33 @@ public static class WindowsServerLaunchPlanner
             AutoRestart = TryGetBool(effectiveSettings, "WINDOWS_AUTO_RESTART") ?? true
         };
 
-        return new WindowsServerLaunchPlan(steamInstallRequest, generatedFiles, startRequest);
+        var bepInExEnabled = TryGetBool(effectiveSettings, BepInExEnabledSettingKey);
+        var bepInExUrl = GetTrimmedOrNull(effectiveSettings, BepInExDownloadUrlSettingKey);
+        WindowsBepInExInstallRequest? bepInExInstallRequest = null;
+
+        if (bepInExEnabled == true)
+        {
+            var effectiveUrl = bepInExUrl ?? (isAska ? DefaultAskaBepInExDownloadUrl : null);
+            bepInExInstallRequest = new WindowsBepInExInstallRequest
+            {
+                ServerId = server.ServerId,
+                InstallDirectory = installDirectory,
+                Enabled = true,
+                DownloadUrl = effectiveUrl,
+                ForceReinstall = TryGetBool(effectiveSettings, BepInExForceReinstallSettingKey) ?? false
+            };
+        }
+        else if (bepInExEnabled == false)
+        {
+            bepInExInstallRequest = new WindowsBepInExInstallRequest
+            {
+                ServerId = server.ServerId,
+                InstallDirectory = installDirectory,
+                Enabled = false
+            };
+        }
+
+        return new WindowsServerLaunchPlan(steamInstallRequest, generatedFiles, startRequest, bepInExInstallRequest);
     }
 
     public static bool IsAskaGameType(
@@ -130,7 +162,8 @@ public static class WindowsServerLaunchPlanner
         GameTypeRevision revision,
         IReadOnlyDictionary<string, string?> effectiveSettings)
     {
-        if (string.Equals(gameType.Key, AskaGameTypeKey, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(gameType.Key, AskaGameTypeKey, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(gameType.Key, AskaWindowGameTypeKey, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
