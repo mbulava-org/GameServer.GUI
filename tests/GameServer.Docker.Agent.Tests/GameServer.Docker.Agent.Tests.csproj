@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\GameServer.API.Client\GameServer.API.Client.csproj" />
     <ProjectReference Include="..\..\src\GameServer.Docker.Agent\GameServer.Docker.Agent.csproj" />
   </ItemGroup>
 

@@ -1,4 +1,7 @@
 using System.Reflection;
+using GameServer.API.Client;
+using GameServer.API.Client.Interfaces;
+using GameServer.API.Client.Services;
 using GameServer.Windows.Agent.Configurations;
 using GameServer.Windows.Agent.Controllers;
 using GameServer.Windows.Agent.Interfaces;
@@ -15,7 +18,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
     private readonly IGameProcessManager _processManager;
     private readonly IWindowsResourceMonitor? _resourceMonitor;
     private readonly string _agentVersion;
-    private HubConnection? _hubConnection;
+    private IAgentRegistrationClient? _registrationClient;
     private string _nodeId = string.Empty;
     private string _nodeName = string.Empty;
     private string _agentUrl = string.Empty;
@@ -24,13 +27,15 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
         ILogger<AgentRegistrationService> logger,
         IOptions<WindowsAgentOptions> options,
         IGameProcessManager processManager,
-        IWindowsResourceMonitor? resourceMonitor = null)
+        IWindowsResourceMonitor? resourceMonitor = null,
+        IAgentRegistrationClient? registrationClient = null)
     {
         _logger = logger;
         _rootOptions = options.Value;
         _options = options.Value.AgentRegistration;
         _processManager = processManager;
         _resourceMonitor = resourceMonitor;
+        _registrationClient = registrationClient;
         _agentVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.0.1";
     }
 
@@ -53,18 +58,15 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
         var hubUrl = $"{_options.PrimaryServiceUrl.TrimEnd('/')}/hubs/agentregistration";
         _logger.LogInformation("Windows Agent connecting to Primary Service at {HubUrl}", hubUrl);
 
-        _hubConnection = new HubConnectionBuilder()
-            .WithUrl(hubUrl)
-            .WithAutomaticReconnect(_options.ReconnectDelaySeconds.Select(s => TimeSpan.FromSeconds(s)).ToArray())
-            .Build();
+        _registrationClient ??= new AgentRegistrationClient(hubUrl, _options.ReconnectDelaySeconds);
 
-        _hubConnection.Reconnecting += ex =>
+        _registrationClient.Reconnecting += ex =>
         {
             _logger.LogWarning(ex, "SignalR connection to Primary Service dropped. Reconnecting...");
             return Task.CompletedTask;
         };
 
-        _hubConnection.Reconnected += async connectionId =>
+        _registrationClient.Reconnected += async connectionId =>
         {
             _logger.LogInformation("Reconnected to Primary Service with ConnectionId={ConnectionId}", connectionId);
             try
@@ -77,7 +79,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             }
         };
 
-        _hubConnection.Closed += ex =>
+        _registrationClient.Closed += ex =>
         {
             if (ex != null)
             {
@@ -141,7 +143,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
                 using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(_options.ConnectionTimeoutSeconds));
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
-                await _hubConnection!.StartAsync(linkedCts.Token).ConfigureAwait(false);
+                await _registrationClient!.StartAsync(linkedCts.Token).ConfigureAwait(false);
                 _logger.LogInformation("Connected to Primary Service SignalR hub");
 
                 await RegisterAsync().ConfigureAwait(false);
@@ -172,7 +174,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
 
     private async Task RegisterAsync()
     {
-        var registration = new
+        var registration = new AgentRegistrationPayload
         {
             NodeId = _nodeId,
             NodeName = _nodeName,
@@ -184,7 +186,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             AgentVersion = _agentVersion
         };
 
-        await _hubConnection!.InvokeAsync("RegisterAgent", registration).ConfigureAwait(false);
+        await _registrationClient!.RegisterAgentAsync(registration).ConfigureAwait(false);
 
         _logger.LogInformation("Registered Windows Agent with Primary Service: Node={NodeName} ({NodeId})",
             _nodeName, _nodeId);
@@ -198,7 +200,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
         {
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
-                if (_hubConnection?.State == HubConnectionState.Connected)
+                if (_registrationClient?.IsConnected == true)
                 {
                     var allServers = _processManager.GetAllServers().ToList();
                     var runningServers = allServers
@@ -220,7 +222,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
                         }
                     }
 
-                    var heartbeat = new
+                    var heartbeat = new AgentHeartbeatPayload
                     {
                         NodeId = _nodeId,
                         ContainerIds = runningServers, // Reuses containerIds property for compatibility with existing hub
@@ -229,7 +231,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
                         SystemMetrics = systemMetrics
                     };
 
-                    await _hubConnection.InvokeAsync("SendHeartbeat", heartbeat, stoppingToken).ConfigureAwait(false);
+                    await _registrationClient.SendHeartbeatAsync(heartbeat, stoppingToken).ConfigureAwait(false);
                 }
             }
         }
@@ -256,7 +258,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             return [];
         }
 
-        if (_hubConnection is null || _hubConnection.State != HubConnectionState.Connected)
+        if (_registrationClient is null || !_registrationClient.IsConnected)
         {
             return requestList.Select(p => new SwarmPortCheckResult
             {
@@ -269,10 +271,27 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
 
         try
         {
-            var results = await _hubConnection
-                .InvokeAsync<List<SwarmPortCheckResult>>("CheckSwarmPortsAvailability", requestList, excludeServerId, cancellationToken)
+            var clientRequests = requestList.Select(p => new SwarmPortCheckRequest
+            {
+                Port = p.Port,
+                Protocol = p.Protocol
+            });
+
+            var results = await _registrationClient
+                .CheckSwarmPortsAvailabilityAsync(clientRequests, excludeServerId, cancellationToken)
                 .ConfigureAwait(false);
-            return results ?? [];
+
+            return results.Select(r => new SwarmPortCheckResult
+            {
+                Port = r.Port,
+                Protocol = r.Protocol ?? "tcp",
+                IsAvailable = r.IsAvailable,
+                IsInRange = r.IsInRange,
+                IsReserved = r.IsReserved,
+                IsInUseOnSwarm = r.IsInUseOnSwarm,
+                IsInUseByWindowsNlb = r.IsInUseByWindowsNlb,
+                Reason = r.Reason
+            }).ToList();
         }
         catch (Exception ex)
         {
@@ -291,12 +310,12 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
     {
         _logger.LogInformation("Stopping Windows Agent Registration Service");
 
-        if (_hubConnection != null)
+        if (_registrationClient != null)
         {
             try
             {
-                await _hubConnection.StopAsync(cancellationToken).ConfigureAwait(false);
-                await _hubConnection.DisposeAsync().ConfigureAwait(false);
+                await _registrationClient.StopAsync(cancellationToken).ConfigureAwait(false);
+                await _registrationClient.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {

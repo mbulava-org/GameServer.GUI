@@ -132,7 +132,12 @@ namespace GameServer.Web
                 var consoleUri = new Uri(new Uri(apiBaseUrl), "hubs/attach").ToString();
                 var resourcesUri = new Uri(new Uri(apiBaseUrl), "hubs/resources").ToString();
                 var terminalUri = new Uri(new Uri(apiBaseUrl), "hubs/terminal").ToString();
-                builder.Services.AddGameServerClients(apiBaseUrl, consoleUri, resourcesUri, terminalUri);
+                builder.Services.AddGameServerClients(
+                    apiBaseUrl,
+                    consoleUri,
+                    resourcesUri,
+                    terminalUri,
+                    httpClientBuilder => httpClientBuilder.AddHttpMessageHandler<Services.Auth.AuthTokenHandler>());
                 //{
                 //    builder.Services.AddContainerConsoleClient(consoleUri);
                 //}

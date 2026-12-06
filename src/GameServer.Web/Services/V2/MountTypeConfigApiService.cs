@@ -1,4 +1,4 @@
-using System.Net.Http.Json;
+using GameServer.API.Client;
 using GameServer.Web.Models.V2;
 
 namespace GameServer.Web.Services.V2;
@@ -6,61 +6,62 @@ namespace GameServer.Web.Services.V2;
 public sealed class MountTypeConfigApiService(
     IHttpClientFactory httpClientFactory,
     Configurations.GameServerDockerApi apiOptions,
-    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null) : IMountTypeConfigApiService
+    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null,
+    IMountTypeConfigApi? mountTypeConfigApi = null) : IMountTypeConfigApiService
 {
-    /// <summary>
-    /// Gets all mount-type configurations.
-    /// </summary>
     public async Task<IReadOnlyList<MountTypeConfig>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync();
-        using var response = await client.GetAsync("api/v2/mounttypeconfigs", cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        return await response.Content.ReadFromJsonAsync<List<MountTypeConfig>>(cancellationToken)
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        var configs = await api.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        return configs?.Select(MapToModel).ToList()
             ?? throw new InvalidOperationException("The mount type config response did not contain a payload.");
     }
 
-    /// <summary>
-    /// Gets a single mount-type configuration by key.
-    /// </summary>
     public async Task<MountTypeConfig> GetAsync(string key, CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync();
-        using var response = await client.GetAsync($"api/v2/mounttypeconfigs/{Uri.EscapeDataString(key)}", cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        return await response.Content.ReadFromJsonAsync<MountTypeConfig>(cancellationToken)
-            ?? throw new InvalidOperationException("The mount type config response did not contain a payload.");
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        var config = await api.GetAsync(key, cancellationToken).ConfigureAwait(false);
+        return config is not null
+            ? MapToModel(config)
+            : throw new InvalidOperationException("The mount type config response did not contain a payload.");
     }
 
-    /// <summary>
-    /// Saves a mount-type configuration.
-    /// </summary>
     public async Task<MountTypeConfig> SaveAsync(MountTypeConfig config, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PutAsJsonAsync($"api/v2/mounttypeconfigs/{Uri.EscapeDataString(config.Key)}", config, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        var dto = new MountTypeConfigDto
+        {
+            Key = config.Key,
+            DisplayName = config.DisplayName,
+            Description = config.Description,
+            VolumeNameFormat = config.VolumeNameFormat,
+            Options = config.Options,
+            IsActive = config.IsActive,
+            CreatedAt = config.CreatedAt,
+            UpdatedAt = config.UpdatedAt
+        };
 
-        return await response.Content.ReadFromJsonAsync<MountTypeConfig>(cancellationToken)
-            ?? throw new InvalidOperationException("The save response did not contain a payload.");
+        var saved = await api.SaveAsync(config.Key, dto, cancellationToken).ConfigureAwait(false);
+        return saved is not null
+            ? MapToModel(saved)
+            : throw new InvalidOperationException("The save response did not contain a payload.");
     }
 
-    /// <summary>
-    /// Deletes a mount-type configuration.
-    /// </summary>
     public async Task DeleteAsync(string key, CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync();
-        using var response = await client.DeleteAsync($"api/v2/mounttypeconfigs/{Uri.EscapeDataString(key)}", cancellationToken);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        await api.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<HttpClient> CreateClientAsync()
+    private async Task<IMountTypeConfigApi> ResolveClientAsync()
     {
+        if (mountTypeConfigApi is not null)
+        {
+            return mountTypeConfigApi;
+        }
+
         var baseUri = apiOptions.BaseUri;
         if (string.IsNullOrWhiteSpace(baseUri))
         {
@@ -72,17 +73,36 @@ public sealed class MountTypeConfigApiService(
         {
             baseUri += "/";
         }
+
         client.BaseAddress = new Uri(baseUri);
 
         if (authStateProvider is not null)
         {
-            var token = await authStateProvider.GetTokenAsync();
+            var token = await authStateProvider.GetTokenAsync().ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(token))
             {
-                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                client.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             }
         }
 
-        return client;
+        return new MountTypeConfigApi(client);
+    }
+
+    private static MountTypeConfig MapToModel(MountTypeConfigDto dto)
+    {
+        return new MountTypeConfig
+        {
+            Key = dto.Key ?? string.Empty,
+            DisplayName = dto.DisplayName ?? string.Empty,
+            Description = dto.Description,
+            VolumeNameFormat = dto.VolumeNameFormat,
+            Options = dto.Options is not null
+                ? new Dictionary<string, string>(dto.Options)
+                : null,
+            IsActive = dto.IsActive,
+            CreatedAt = dto.CreatedAt.UtcDateTime,
+            UpdatedAt = dto.UpdatedAt.UtcDateTime
+        };
     }
 }

@@ -1,4 +1,4 @@
-using System.Net.Http.Json;
+using GameServer.API.Client;
 using GameServer.Web.Models.V2;
 
 namespace GameServer.Web.Services.V2;
@@ -6,24 +6,23 @@ namespace GameServer.Web.Services.V2;
 public sealed class GameTypeV2ApiService(
     IHttpClientFactory httpClientFactory,
     Configurations.GameServerDockerApi apiOptions,
-    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null) : IGameTypeV2ApiService
+    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null,
+    IGameTypesApi? gameTypesApi = null) : IGameTypeV2ApiService
 {
-    /// <summary>
-    /// Gets the V2 GameType list.
-    /// </summary>
     public async Task<IReadOnlyList<GameTypeListItem>> GetListAsync(bool includeInactive, CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync();
-        using var response = await client.GetAsync($"api/v2/gametypes?includeInactive={includeInactive}", cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        var payload = await response.Content.ReadFromJsonAsync<List<GameTypeListItem>>(cancellationToken);
-        return payload ?? [];
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var items = await api.GetAllAsync(includeInactive, cancellationToken).ConfigureAwait(false);
+            return items is null ? [] : ApiClientBridge.Convert<ICollection<GameTypeListItemDto>, List<GameTypeListItem>>(items);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Gets the V2 GameType detail payload.
-    /// </summary>
     public async Task<GameTypeDetail?> GetByKeyAsync(string key, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(key))
@@ -31,237 +30,254 @@ public sealed class GameTypeV2ApiService(
             throw new ArgumentException("A game type key is required.", nameof(key));
         }
 
-        using var client = await CreateClientAsync();
-        using var response = await client.GetAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}", cancellationToken);
-        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = await api.GetByKeyAsync(key, cancellationToken).ConfigureAwait(false);
+            return dto is null ? null : ApiClientBridge.Convert<GameTypeDetailDto, GameTypeDetail>(dto);
+        }
+        catch (GameTypesApiException ex) when (ex.StatusCode == 404)
         {
             return null;
         }
-
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-        return await response.Content.ReadFromJsonAsync<GameTypeDetail>(cancellationToken);
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Creates a V2 GameType.
-    /// </summary>
     public async Task<GameTypeDetail> CreateAsync(SaveGameTypeRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync("api/v2/gametypes", request, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<GameTypeDetail>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 create response did not contain a game type payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = ApiClientBridge.Convert<SaveGameTypeRequest, SaveGameTypeRequestDto>(request);
+            var created = await api.CreateAsync(dto, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<GameTypeDetailDto, GameTypeDetail>(created);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Updates a V2 GameType.
-    /// </summary>
     public async Task<GameTypeDetail> UpdateAsync(string key, SaveGameTypeRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(request);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PutAsJsonAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}", request, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<GameTypeDetail>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 update response did not contain a game type payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = ApiClientBridge.Convert<SaveGameTypeRequest, SaveGameTypeRequestDto>(request);
+            var updated = await api.UpdateAsync(key, dto, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<GameTypeDetailDto, GameTypeDetail>(updated);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Deletes a V2 GameType.
-    /// </summary>
     public async Task DeleteAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.DeleteAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}", cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            await api.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Exports a V2 GameType as a portable package.
-    /// </summary>
     public async Task<PortableGameTypePackage> ExportAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.GetAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}/export", cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<PortableGameTypePackage>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 export response did not contain a portable package payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = await api.ExportAsync(key, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<PortableGameTypePackageDto, PortableGameTypePackage>(dto);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Imports a V2 GameType from a portable package.
-    /// </summary>
     public async Task<GameTypeDetail> ImportAsync(PortableGameTypePackage package, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(package);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync("api/v2/gametypes/import", package, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<GameTypeDetail>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 import response did not contain a game type payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = ApiClientBridge.Convert<PortableGameTypePackage, PortableGameTypePackageDto>(package);
+            var imported = await api.ImportAsync(dto, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<GameTypeDetailDto, GameTypeDetail>(imported);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Adds a revision to a V2 GameType.
-    /// </summary>
     public async Task<GameTypeRevision> AddRevisionAsync(string key, SaveGameTypeRevisionRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(request);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}/revisions", request, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<GameTypeRevision>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 add-revision response did not contain a revision payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = ApiClientBridge.Convert<SaveGameTypeRevisionRequest, SaveGameTypeRevisionRequestDto>(request);
+            var added = await api.AddRevisionAsync(key, dto, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<GameTypeRevisionDto, GameTypeRevision>(added);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Updates a revision for a V2 GameType.
-    /// </summary>
     public async Task<GameTypeRevision> UpdateRevisionAsync(string key, int revisionId, SaveGameTypeRevisionRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(request);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PutAsJsonAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}/revisions/{revisionId}", request, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
-
-        return await response.Content.ReadFromJsonAsync<GameTypeRevision>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 update-revision response did not contain a revision payload.");
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var dto = ApiClientBridge.Convert<SaveGameTypeRevisionRequest, SaveGameTypeRevisionRequestDto>(request);
+            var updated = await api.UpdateRevisionAsync(key, revisionId, dto, cancellationToken).ConfigureAwait(false);
+            return ApiClientBridge.Convert<GameTypeRevisionDto, GameTypeRevision>(updated);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Publishes a revision for a V2 GameType.
-    /// </summary>
     public async Task<GameTypeRevision> PublishRevisionAsync(string key, int revisionId, bool setAsCurrentRevision, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync(
-            $"api/v2/gametypes/{Uri.EscapeDataString(key)}/revisions/{revisionId}/publish",
-            new PublishRevisionRequest { SetAsCurrentRevision = setAsCurrentRevision },
-            cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var published = await api.PublishRevisionAsync(
+                key,
+                revisionId,
+                new PublishRevisionRequestDto { SetAsCurrentRevision = setAsCurrentRevision },
+                cancellationToken).ConfigureAwait(false);
 
-        return await response.Content.ReadFromJsonAsync<GameTypeRevision>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 publish-revision response did not contain a revision payload.");
+            return ApiClientBridge.Convert<GameTypeRevisionDto, GameTypeRevision>(published);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Sets the current revision for a V2 GameType.
-    /// </summary>
     public async Task SetCurrentRevisionAsync(string key, int revisionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsync($"api/v2/gametypes/{Uri.EscapeDataString(key)}/revisions/{revisionId}/set-current", null, cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            await api.SetCurrentRevisionAsync(key, revisionId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Detects Docker setup data for an unsaved V2 GameType tag.
-    /// </summary>
     public async Task<GameTypeSetupDetectionResult> DetectSetupAsync(string imageReference, string? versionTag, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(imageReference);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync(
-            "api/v2/gametypes/detection/scan-tag",
-            new DetectGameTypeSetupRequest { ImageReference = imageReference, VersionTag = versionTag },
-            cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var result = await api.ScanTagAsync(
+                new DetectGameTypeSetupRequestDto { ImageReference = imageReference, VersionTag = versionTag },
+                cancellationToken).ConfigureAwait(false);
 
-        return await response.Content.ReadFromJsonAsync<GameTypeSetupDetectionResult>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 detection response did not contain a payload.");
+            return ApiClientBridge.Convert<GameTypeSetupDetectionResultDto, GameTypeSetupDetectionResult>(result);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Detects Docker setup data for a V2 GameType tag.
-    /// </summary>
     public async Task<GameTypeSetupDetectionResult> DetectSetupAsync(string key, string imageReference, string? versionTag, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentException.ThrowIfNullOrWhiteSpace(imageReference);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync(
-            $"api/v2/gametypes/{Uri.EscapeDataString(key)}/detection/scan-tag",
-            new DetectGameTypeSetupRequest { ImageReference = imageReference, VersionTag = versionTag },
-            cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var result = await api.ScanTag2Async(
+                key,
+                new DetectGameTypeSetupRequestDto { ImageReference = imageReference, VersionTag = versionTag },
+                cancellationToken).ConfigureAwait(false);
 
-        return await response.Content.ReadFromJsonAsync<GameTypeSetupDetectionResult>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 detection response did not contain a payload.");
+            return ApiClientBridge.Convert<GameTypeSetupDetectionResultDto, GameTypeSetupDetectionResult>(result);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    /// <summary>
-    /// Compares detected Docker setup data to a selected V2 GameType revision.
-    /// </summary>
     public async Task<GameTypeSetupComparisonResult> CompareSetupAsync(string key, string imageReference, string? versionTag, int revisionId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentException.ThrowIfNullOrWhiteSpace(imageReference);
 
-        using var client = await CreateClientAsync();
-        using var response = await client.PostAsJsonAsync(
-            $"api/v2/gametypes/{Uri.EscapeDataString(key)}/detection/compare",
-            new CompareGameTypeSetupRequest
-            {
-                ImageReference = imageReference,
-                VersionTag = versionTag,
-                RevisionId = revisionId
-            },
-            cancellationToken);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync(cancellationToken);
+        try
+        {
+            var api = await ResolveClientAsync().ConfigureAwait(false);
+            var result = await api.CompareDetectionAsync(
+                key,
+                new CompareGameTypeSetupRequestDto
+                {
+                    ImageReference = imageReference,
+                    VersionTag = versionTag,
+                    RevisionId = revisionId
+                },
+                cancellationToken).ConfigureAwait(false);
 
-        return await response.Content.ReadFromJsonAsync<GameTypeSetupComparisonResult>(cancellationToken)
-            ?? throw new InvalidOperationException("The V2 comparison response did not contain a payload.");
+            return ApiClientBridge.Convert<GameTypeSetupComparisonResultDto, GameTypeSetupComparisonResult>(result);
+        }
+        catch (GameTypesApiException ex)
+        {
+            throw ApiClientBridge.ToHttpRequestException(ex.StatusCode, ex.Response, ex);
+        }
     }
 
-    private async Task<HttpClient> CreateClientAsync()
+    private async Task<IGameTypesApi> ResolveClientAsync()
     {
-        var baseUri = apiOptions.BaseUri;
-        if (string.IsNullOrWhiteSpace(baseUri))
+        if (gameTypesApi is not null)
         {
-            throw new InvalidOperationException("GameServerDockerApi:BaseUri must be configured.");
+            return gameTypesApi;
         }
 
-        var client = httpClientFactory.CreateClient("GameServerApi");
-        if (!baseUri.EndsWith('/'))
-        {
-            baseUri += "/";
-        }
-        client.BaseAddress = new Uri(baseUri);
+        var client = await ApiClientBridge
+            .CreateAuthorizedHttpClientAsync(httpClientFactory, apiOptions.BaseUri, authStateProvider)
+            .ConfigureAwait(false);
 
-        if (authStateProvider is not null)
-        {
-            var token = await authStateProvider.GetTokenAsync();
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            }
-        }
-
-        return client;
+        return new GameTypesApi(client);
     }
 }

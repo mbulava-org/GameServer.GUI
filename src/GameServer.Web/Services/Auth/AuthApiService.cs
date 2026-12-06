@@ -1,6 +1,6 @@
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
+using GameServer.API.Client;
 using GameServer.Web.Configurations;
 using GameServer.Web.Models;
 
@@ -10,7 +10,10 @@ public class AuthApiService(
     IHttpClientFactory httpClientFactory,
     GameServerDockerApi apiOptions,
     JwtAuthenticationStateProvider authStateProvider,
-    ILogger<AuthApiService> logger) : IAuthApiService
+    ILogger<AuthApiService> logger,
+    IAuthApi? authApi = null,
+    IUsersApi? usersApi = null,
+    IGroupsApi? groupsApi = null) : IAuthApiService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -24,7 +27,7 @@ public class AuthApiService(
         }
         client.BaseAddress = new Uri(baseUri);
 
-        var token = await authStateProvider.GetTokenAsync();
+        var token = await authStateProvider.GetTokenAsync().ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(token))
         {
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -33,25 +36,45 @@ public class AuthApiService(
         return client;
     }
 
+    private async Task<IAuthApi> ResolveAuthApiAsync()
+        => authApi ?? new AuthApi(await CreateClientAsync().ConfigureAwait(false));
+
+    private async Task<IUsersApi> ResolveUsersApiAsync()
+        => usersApi ?? new UsersApi(await CreateClientAsync().ConfigureAwait(false));
+
+    private async Task<IGroupsApi> ResolveGroupsApiAsync()
+        => groupsApi ?? new GroupsApi(await CreateClientAsync().ConfigureAwait(false));
+
     public async Task<(bool Success, string? Error, LoginResponse? Response)> LoginAsync(string username, string password, CancellationToken cancellationToken = default)
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PostAsJsonAsync("api/v2/auth/login", new LoginRequest(username, password), JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveAuthApiAsync().ConfigureAwait(false);
+            var dto = await api.LoginAsync(new LoginRequestDto { Username = username, Password = password }, cancellationToken).ConfigureAwait(false);
+            if (dto is not null)
             {
-                var loginResponse = await response.Content.ReadFromJsonAsync<LoginResponse>(JsonOptions, cancellationToken);
-                if (loginResponse != null)
-                {
-                    await authStateProvider.MarkUserAsAuthenticatedAsync(loginResponse.Token);
-                    return (true, null, loginResponse);
-                }
+                var loginResponse = new LoginResponse(
+                    dto.Token ?? string.Empty,
+                    dto.UserId,
+                    dto.Username ?? string.Empty,
+                    dto.Email,
+                    dto.Role ?? string.Empty,
+                    dto.Groups?.ToList() ?? [],
+                    dto.ExpiresAtUtc.UtcDateTime);
+
+                await authStateProvider.MarkUserAsAuthenticatedAsync(loginResponse.Token).ConfigureAwait(false);
+                return (true, null, loginResponse);
             }
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Invalid username or password.";
-            return (false, errorMsg, null);
+            return (false, "Invalid username or password.", null);
+        }
+        catch (AuthApiException<ProblemDetails> ex)
+        {
+            return (false, ExtractProblemDetailsError(ex.Result, ex.Response, "Invalid username or password."), null);
+        }
+        catch (AuthApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Invalid username or password."), null);
         }
         catch (Exception ex)
         {
@@ -64,20 +87,13 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PostAsJsonAsync("api/v2/auth/register", new { Username = username, Email = email, Password = password }, JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveAuthApiAsync().ConfigureAwait(false);
+            return await api.RegisterWithMessageAsync(new RegisterRequestDto
             {
-                var successObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-                var message = successObj.TryGetProperty("message", out var msg)
-                    ? msg.GetString()
-                    : "Account created successfully. Your account is pending activation by an administrator before you can log in.";
-                return (true, null, message);
-            }
-
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Could not complete registration.";
-            return (false, errorMsg, null);
+                Username = username,
+                Email = email,
+                Password = password
+            }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -90,8 +106,18 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            return await client.GetFromJsonAsync<UserProfile>("api/v2/auth/me", JsonOptions, cancellationToken);
+            var api = await ResolveAuthApiAsync().ConfigureAwait(false);
+            var dto = await api.GetCurrentUserAsync(cancellationToken).ConfigureAwait(false);
+            return dto is null
+                ? null
+                : new UserProfile(
+                    dto.Id,
+                    dto.Username ?? string.Empty,
+                    dto.Email,
+                    dto.Role ?? string.Empty,
+                    dto.Groups?.ToList() ?? [],
+                    dto.CreatedAt.UtcDateTime,
+                    dto.LastLoginAt?.UtcDateTime);
         }
         catch (Exception ex)
         {
@@ -104,16 +130,18 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PostAsJsonAsync("api/v2/auth/change-password", new ChangePasswordRequest(currentPassword, newPassword), JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveAuthApiAsync().ConfigureAwait(false);
+            await api.ChangePasswordAsync(new ChangePasswordRequestDto
             {
-                return (true, null);
-            }
+                CurrentPassword = currentPassword,
+                NewPassword = newPassword
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Could not change password.";
-            return (false, errorMsg);
+            return (true, null);
+        }
+        catch (AuthApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Could not change password."));
         }
         catch (Exception ex)
         {
@@ -126,8 +154,17 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            return await client.GetFromJsonAsync<IReadOnlyList<UserModel>>("api/v2/users", JsonOptions, cancellationToken) ?? Array.Empty<UserModel>();
+            var api = await ResolveUsersApiAsync().ConfigureAwait(false);
+            var items = await api.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            return items?.Select(u => new UserModel(
+                u.Id,
+                u.Username ?? string.Empty,
+                u.Email,
+                u.Role ?? string.Empty,
+                u.IsActive,
+                u.Groups?.ToList() ?? [],
+                u.CreatedAt.UtcDateTime,
+                u.LastLoginAt?.UtcDateTime)).ToList() ?? [];
         }
         catch (Exception ex)
         {
@@ -140,8 +177,9 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            return await client.GetFromJsonAsync<UserDetailModel>($"api/v2/users/{id}", JsonOptions, cancellationToken);
+            var api = await ResolveUsersApiAsync().ConfigureAwait(false);
+            var dto = await api.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
+            return dto is null ? null : MapUserDetail(dto);
         }
         catch (Exception ex)
         {
@@ -154,17 +192,22 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PostAsJsonAsync("api/v2/users", request, JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveUsersApiAsync().ConfigureAwait(false);
+            var dto = await api.CreateAsync(new CreateUserRequestDto
             {
-                var user = await response.Content.ReadFromJsonAsync<UserDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, user);
-            }
+                Username = request.Username,
+                Email = request.Email,
+                Password = request.Password,
+                Role = request.Role,
+                GroupIds = request.GroupIds?.ToList(),
+                IsActive = request.IsActive
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to create user.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapUserDetail(dto));
+        }
+        catch (UsersApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to create user."), null);
         }
         catch (Exception ex)
         {
@@ -177,17 +220,21 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PutAsJsonAsync($"api/v2/users/{id}", request, JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveUsersApiAsync().ConfigureAwait(false);
+            var dto = await api.UpdateAsync(id, new UpdateUserRequestDto
             {
-                var user = await response.Content.ReadFromJsonAsync<UserDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, user);
-            }
+                Email = request.Email,
+                Role = request.Role,
+                IsActive = request.IsActive,
+                NewPassword = request.NewPassword,
+                GroupIds = request.GroupIds?.ToList()
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to update user.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapUserDetail(dto));
+        }
+        catch (UsersApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to update user."), null);
         }
         catch (Exception ex)
         {
@@ -200,16 +247,13 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.DeleteAsync($"api/v2/users/{id}", cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                return (true, null);
-            }
-
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to delete user.";
-            return (false, errorMsg);
+            var api = await ResolveUsersApiAsync().ConfigureAwait(false);
+            await api.DeleteAsync(id, cancellationToken).ConfigureAwait(false);
+            return (true, null);
+        }
+        catch (UsersApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to delete user."));
         }
         catch (Exception ex)
         {
@@ -222,8 +266,15 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            return await client.GetFromJsonAsync<IReadOnlyList<GroupModel>>("api/v2/groups", JsonOptions, cancellationToken) ?? Array.Empty<GroupModel>();
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var items = await api.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            return items?.Select(g => new GroupModel(
+                g.Id,
+                g.Name ?? string.Empty,
+                g.Description,
+                g.MemberCount,
+                g.ServerCount,
+                g.CreatedAt.UtcDateTime)).ToList() ?? [];
         }
         catch (Exception ex)
         {
@@ -236,8 +287,9 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            return await client.GetFromJsonAsync<GroupDetailModel>($"api/v2/groups/{id}", JsonOptions, cancellationToken);
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var dto = await api.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
+            return dto is null ? null : MapGroupDetail(dto);
         }
         catch (Exception ex)
         {
@@ -250,17 +302,18 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PostAsJsonAsync("api/v2/groups", request, JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var dto = await api.CreateAsync(new CreateGroupRequestDto
             {
-                var group = await response.Content.ReadFromJsonAsync<GroupDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, group);
-            }
+                Name = request.Name,
+                Description = request.Description
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to create group.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapGroupDetail(dto));
+        }
+        catch (GroupsApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to create group."), null);
         }
         catch (Exception ex)
         {
@@ -273,17 +326,18 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PutAsJsonAsync($"api/v2/groups/{id}", request, JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var dto = await api.UpdateAsync(id, new UpdateGroupRequestDto
             {
-                var group = await response.Content.ReadFromJsonAsync<GroupDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, group);
-            }
+                Name = request.Name,
+                Description = request.Description
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to update group.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapGroupDetail(dto));
+        }
+        catch (GroupsApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to update group."), null);
         }
         catch (Exception ex)
         {
@@ -296,16 +350,13 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.DeleteAsync($"api/v2/groups/{id}", cancellationToken);
-            if (response.IsSuccessStatusCode)
-            {
-                return (true, null);
-            }
-
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to delete group.";
-            return (false, errorMsg);
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            await api.DeleteAsync(id, cancellationToken).ConfigureAwait(false);
+            return (true, null);
+        }
+        catch (GroupsApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to delete group."));
         }
         catch (Exception ex)
         {
@@ -318,17 +369,17 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PutAsJsonAsync($"api/v2/groups/{id}/members", new SetGroupMembersRequest(userIds), JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var dto = await api.SetMembersAsync(id, new SetGroupMembersRequestDto
             {
-                var group = await response.Content.ReadFromJsonAsync<GroupDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, group);
-            }
+                UserIds = userIds.ToList()
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to set group members.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapGroupDetail(dto));
+        }
+        catch (GroupsApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to set group members."), null);
         }
         catch (Exception ex)
         {
@@ -341,22 +392,103 @@ public class AuthApiService(
     {
         try
         {
-            var client = await CreateClientAsync();
-            var response = await client.PutAsJsonAsync($"api/v2/groups/{id}/servers", new SetGroupServersRequest(servers), JsonOptions, cancellationToken);
-            if (response.IsSuccessStatusCode)
+            var api = await ResolveGroupsApiAsync().ConfigureAwait(false);
+            var dto = await api.SetServersAsync(id, new SetGroupServersRequestDto
             {
-                var group = await response.Content.ReadFromJsonAsync<GroupDetailModel>(JsonOptions, cancellationToken);
-                return (true, null, group);
-            }
+                Servers = servers.Select(s => new ServerGroupAssignmentDto
+                {
+                    ServerId = s.ServerId,
+                    AccessLevel = s.AccessLevel
+                }).ToList()
+            }, cancellationToken).ConfigureAwait(false);
 
-            var errorObj = await response.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, cancellationToken).ConfigureAwait(false);
-            var errorMsg = errorObj.TryGetProperty("error", out var err) ? err.GetString() : "Failed to set group server access.";
-            return (false, errorMsg, null);
+            return (true, null, dto is null ? null : MapGroupDetail(dto));
+        }
+        catch (GroupsApiException ex)
+        {
+            return (false, ExtractApiError(ex.Response, "Failed to set group server access."), null);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error setting group server access for group {Id}", id);
             return (false, ex.Message, null);
         }
+    }
+
+    private static UserDetailModel MapUserDetail(UserDetailDto dto)
+    {
+        return new UserDetailModel(
+            dto.Id,
+            dto.Username ?? string.Empty,
+            dto.Email,
+            dto.Role ?? string.Empty,
+            dto.IsActive,
+            dto.Groups?.Select(g => new UserGroupMembershipModel(g.GroupId, g.GroupName ?? string.Empty)).ToList() ?? [],
+            dto.CreatedAt.UtcDateTime,
+            dto.UpdatedAt.UtcDateTime,
+            dto.LastLoginAt?.UtcDateTime);
+    }
+
+    private static GroupDetailModel MapGroupDetail(GroupDetailDto dto)
+    {
+        return new GroupDetailModel(
+            dto.Id,
+            dto.Name ?? string.Empty,
+            dto.Description,
+            dto.Members?.Select(m => new GroupMemberModel(m.UserId, m.Username ?? string.Empty, m.Email, m.Role ?? string.Empty)).ToList() ?? [],
+            dto.Servers?.Select(s => new GroupServerAccessModel(s.GameServerId, s.ServerId ?? string.Empty, s.ServerName ?? string.Empty, s.AccessLevel ?? string.Empty)).ToList() ?? [],
+            dto.CreatedAt.UtcDateTime,
+            dto.UpdatedAt.UtcDateTime);
+    }
+
+    private static string ExtractProblemDetailsError(ProblemDetails? problem, string? responseBody, string fallback)
+    {
+        if (problem?.AdditionalProperties is not null &&
+            problem.AdditionalProperties.TryGetValue("error", out var errorVal) &&
+            errorVal is not null &&
+            !string.IsNullOrWhiteSpace(errorVal.ToString()))
+        {
+            return errorVal.ToString()!;
+        }
+
+        if (!string.IsNullOrWhiteSpace(problem?.Detail))
+        {
+            return problem.Detail;
+        }
+
+        if (!string.IsNullOrWhiteSpace(problem?.Title))
+        {
+            return problem.Title;
+        }
+
+        return ExtractApiError(responseBody, fallback);
+    }
+
+    private static string ExtractApiError(string? responseBody, string fallback)
+        => ExtractJsonField(responseBody, "error") ?? fallback;
+
+    private static string? ExtractJsonField(string? responseBody, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(responseBody))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(responseBody);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty(fieldName, out var prop) &&
+                prop.ValueKind == JsonValueKind.String)
+            {
+                return prop.GetString();
+            }
+        }
+        catch
+        {
+            // Non-JSON response body
+        }
+
+        return null;
     }
 }

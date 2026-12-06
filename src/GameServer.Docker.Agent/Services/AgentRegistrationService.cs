@@ -1,5 +1,7 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
+using GameServer.API.Client.Interfaces;
+using GameServer.API.Client.Services;
 using GameServer.Docker.Agent.Configurations;
 using GameServer.Docker.Agent.Interfaces;
 using GameServer.Docker.Agent.Models;
@@ -22,7 +24,8 @@ namespace GameServer.Docker.Agent.Services
         private readonly IOptionsMonitor<AgentRegistrationOptions> _optionsMonitor;
         private readonly IHostSystemMetricsService? _hostSystemMetricsService;
         private readonly string _agentVersion;
-        private HubConnection? _hubConnection;
+        private IAgentRegistrationClient? _registrationClient;
+        private IDisposable? _shutdownSubscription;
         private string? _nodeId;
         private string? _nodeName;
         private string? _agentUrl;
@@ -35,13 +38,15 @@ namespace GameServer.Docker.Agent.Services
             AgentDistributedConfigurationApplier distributedConfigurationApplier,
             ILogger<AgentRegistrationService> logger,
             IOptionsMonitor<AgentRegistrationOptions> optionsMonitor,
-            IHostSystemMetricsService? hostSystemMetricsService = null)
+            IHostSystemMetricsService? hostSystemMetricsService = null,
+            IAgentRegistrationClient? registrationClient = null)
         {
             _dockerClient = dockerClient;
             _distributedConfigurationApplier = distributedConfigurationApplier;
             _logger = logger;
             _optionsMonitor = optionsMonitor;
             _hostSystemMetricsService = hostSystemMetricsService;
+            _registrationClient = registrationClient;
             _agentVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.0.1";
         }
 
@@ -96,21 +101,19 @@ namespace GameServer.Docker.Agent.Services
                 return;
             }
 
-            // Build SignalR connection to Primary Service
+            // Build SignalR connection to Primary Service via GameServer.API.Client
             var hubUrl = $"{bootstrapOptions.PrimaryServiceUrl.TrimEnd('/')}/hubs/agentregistration";
             _logger.LogInformation("Connecting to Primary Service at {HubUrl}", hubUrl);
 
-            _hubConnection = new HubConnectionBuilder()
-                .WithUrl(hubUrl)
-                .WithAutomaticReconnect(bootstrapOptions.ReconnectDelaySeconds.Select(s => TimeSpan.FromSeconds(s)).ToArray())
-                .Build();
+            _registrationClient ??= new AgentRegistrationClient(hubUrl, bootstrapOptions.ReconnectDelaySeconds?.ToArray());
 
-            _hubConnection.On<string>("PrimaryServiceShuttingDown", message => HandlePrimaryServiceShutdownAsync(message, stoppingToken));
+            _shutdownSubscription = _registrationClient.OnPrimaryServiceShuttingDown(
+                message => HandlePrimaryServiceShutdownAsync(message, stoppingToken));
 
             // Setup event handlers
-            _hubConnection.Reconnecting += OnReconnecting;
-            _hubConnection.Reconnected += OnReconnected;
-            _hubConnection.Closed += OnClosed;
+            _registrationClient.Reconnecting += OnReconnecting;
+            _registrationClient.Reconnected += OnReconnected;
+            _registrationClient.Closed += OnClosed;
 
             // Connect and register with retry logic
             await ConnectAndRegisterWithRetryAsync(stoppingToken);
@@ -366,7 +369,7 @@ namespace GameServer.Docker.Agent.Services
                 using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(currentOptions.ConnectionTimeoutSeconds));
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
-                await _hubConnection!.StartAsync(linkedCts.Token);
+                await _registrationClient!.StartAsync(linkedCts.Token);
                 _logger.LogInformation("Connected to Primary Service SignalR hub");
 
                 await RegisterAsync();
@@ -400,19 +403,20 @@ namespace GameServer.Docker.Agent.Services
             // Only manager nodes can perform service/swarm operations
             var capabilities = FilterCapabilitiesByNodeRole(currentOptions.Capabilities, _isManagerNode);
 
-            var registration = new
+            var registration = new AgentRegistrationPayload
             {
-                NodeId = _nodeId,
-                NodeName = _nodeName,
-                InternalUrl = _agentUrl,
+                NodeId = _nodeId ?? string.Empty,
+                NodeName = _nodeName ?? string.Empty,
+                InternalUrl = _agentUrl ?? string.Empty,
                 Capabilities = capabilities,
                 RegisteredAt = DateTime.UtcNow,
+                HostType = "docker",
                 IsManagerNode = _isManagerNode,
                 NodeLabels = _nodeLabels,
                 AgentVersion = _agentVersion
             };
 
-            await _hubConnection!.InvokeAsync("RegisterAgent", registration);
+            await _registrationClient!.RegisterAgentAsync(registration);
 
             _logger.LogInformation(
                 "Agent registered with Primary Service: Node={NodeName} ({NodeId}), Capabilities={Capabilities}, Manager={IsManager}",
@@ -424,22 +428,22 @@ namespace GameServer.Docker.Agent.Services
 
         private async Task SyncDistributedConfigurationAsync(CancellationToken cancellationToken)
         {
-            var settings = await _hubConnection!
-                .InvokeAsync<Dictionary<string, string?>?>("GetDistributedConfiguration", cancellationToken);
+            var settings = await _registrationClient!
+                .GetDistributedConfigurationAsync(cancellationToken);
 
             _distributedConfigurationApplier.Apply(settings ?? new Dictionary<string, string?>());
         }
 
         private async Task ResetHubConnectionAfterInitializationFailureAsync()
         {
-            if (_hubConnection?.State != HubConnectionState.Connected)
+            if (_registrationClient?.IsConnected != true)
             {
                 return;
             }
 
             try
             {
-                await _hubConnection.StopAsync();
+                await _registrationClient.StopAsync();
             }
             catch (Exception ex)
             {
@@ -514,7 +518,7 @@ namespace GameServer.Docker.Agent.Services
         {
             try
             {
-                if (_hubConnection?.State != HubConnectionState.Connected)
+                if (_registrationClient?.IsConnected != true)
                 {
                     if (_primaryServiceShutdownInProgress)
                     {
@@ -522,7 +526,7 @@ namespace GameServer.Docker.Agent.Services
                     }
                     else
                     {
-                        _logger.LogWarning("Cannot send heartbeat: SignalR connection is {State}", _hubConnection?.State);
+                        _logger.LogWarning("Cannot send heartbeat: SignalR connection is {State}", _registrationClient?.State);
                     }
 
                     return;
@@ -541,15 +545,15 @@ namespace GameServer.Docker.Agent.Services
                     }
                 }
 
-                var heartbeat = new
+                var heartbeat = new AgentHeartbeatPayload
                 {
-                    NodeId = _nodeId,
+                    NodeId = _nodeId ?? string.Empty,
                     Health = "healthy",
                     Timestamp = DateTime.UtcNow,
                     SystemMetrics = systemMetrics
                 };
 
-                await _hubConnection.InvokeAsync("SendHeartbeat", heartbeat, cancellationToken);
+                await _registrationClient.SendHeartbeatAsync(heartbeat, cancellationToken);
 
                 _logger.LogTrace(
                     "Heartbeat sent: Node={NodeName}",
@@ -640,7 +644,7 @@ namespace GameServer.Docker.Agent.Services
 
         private async Task HandlePrimaryServiceShutdownAsync(string? message, CancellationToken stoppingToken)
         {
-            if (stoppingToken.IsCancellationRequested || _hubConnection == null || _primaryServiceShutdownInProgress)
+            if (stoppingToken.IsCancellationRequested || _registrationClient == null || _primaryServiceShutdownInProgress)
             {
                 return;
             }
@@ -650,7 +654,7 @@ namespace GameServer.Docker.Agent.Services
 
             try
             {
-                await _hubConnection.StopAsync(stoppingToken);
+                await _registrationClient.StopAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -684,12 +688,14 @@ namespace GameServer.Docker.Agent.Services
         {
             _logger.LogInformation("Stopping Agent Registration Service");
 
-            if (_hubConnection != null)
+            _shutdownSubscription?.Dispose();
+
+            if (_registrationClient != null)
             {
                 try
                 {
-                    await _hubConnection.StopAsync(cancellationToken);
-                    await _hubConnection.DisposeAsync();
+                    await _registrationClient.StopAsync(cancellationToken);
+                    await _registrationClient.DisposeAsync();
                 }
                 catch (Exception ex)
                 {
@@ -704,7 +710,7 @@ namespace GameServer.Docker.Agent.Services
         {
             try
             {
-                if (_hubConnection?.State != HubConnectionState.Connected || string.IsNullOrWhiteSpace(_nodeId))
+                if (_registrationClient?.IsConnected != true || string.IsNullOrWhiteSpace(_nodeId))
                 {
                     return;
                 }
@@ -751,7 +757,7 @@ namespace GameServer.Docker.Agent.Services
                     Timestamp = DateTime.UtcNow
                 };
 
-                await _hubConnection.InvokeAsync("UpdateManagedContainers", payload, cancellationToken);
+                await _registrationClient.UpdateManagedContainersAsync(payload, cancellationToken);
 
                 _logger.LogTrace(
                     "Published managed-container snapshot for node {NodeId}. Accepted containers: {Count}",

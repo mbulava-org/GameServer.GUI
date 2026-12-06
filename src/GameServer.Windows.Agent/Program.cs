@@ -1,4 +1,5 @@
 using System.Reflection;
+using GameServer.API.Client.Extensions;
 using GameServer.Windows.Agent.Configurations;
 using GameServer.Windows.Agent.Hubs;
 using GameServer.Windows.Agent.Interfaces;
@@ -15,25 +16,41 @@ var builder = WebApplication.CreateBuilder(args);
 // Support running as a Windows Service when installed
 builder.Host.UseWindowsService();
 
-// Configure Serilog
-Log.Logger = new LoggerConfiguration()
-    .MinimumLevel.Information()
-    .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
-    .MinimumLevel.Override("Microsoft.AspNetCore.SignalR", Serilog.Events.LogEventLevel.Warning)
-    .Enrich.FromLogContext()
-    .Enrich.WithProperty("ApplicationName", "GameServer.Windows.Agent")
-    .Enrich.WithProperty("ApplicationVersion", assemblyVersion)
-    .Enrich.WithProperty("NodeName", Environment.MachineName)
-    .WriteTo.Console()
+// Configure Serilog (Console + rolling size/age-limited file in ProgramData\GameServer.Windows.Agent\logs)
+FileLoggingOptions fileLoggingOptions = builder.Configuration
+    .GetSection($"{WindowsAgentOptions.SectionName}:FileLogging")
+    .Get<FileLoggingOptions>() ?? new FileLoggingOptions();
+
+Log.Logger = AgentLoggingConfigurator
+    .BuildLoggerConfiguration(fileLoggingOptions, assemblyVersion, out string? resolvedLogFilePath)
     .CreateLogger();
 
 builder.Host.UseSerilog();
 
 Log.Information("Starting GameServer.Windows.Agent Version {AssemblyVersion} on {MachineName}",
     assemblyVersion, Environment.MachineName);
+if (!string.IsNullOrWhiteSpace(resolvedLogFilePath))
+{
+    Log.Information("File logging enabled at {LogFilePath} (MaxSize={MaxSizeBytes} bytes, MaxAge={MaxAgeDays} days, MaxFiles={MaxFiles})",
+        resolvedLogFilePath,
+        fileLoggingOptions.FileSizeLimitBytes,
+        fileLoggingOptions.RetainedFileTimeLimitDays,
+        fileLoggingOptions.RetainedFileCountLimit);
+}
 
 // Configuration options
-builder.Services.Configure<WindowsAgentOptions>(builder.Configuration.GetSection(WindowsAgentOptions.SectionName));
+IConfigurationSection windowsAgentSection = builder.Configuration.GetSection(WindowsAgentOptions.SectionName);
+builder.Services.Configure<WindowsAgentOptions>(windowsAgentSection);
+WindowsAgentOptions startupAgentOptions = windowsAgentSection.Get<WindowsAgentOptions>() ?? new WindowsAgentOptions();
+
+if (!string.IsNullOrWhiteSpace(startupAgentOptions.AgentRegistration.PrimaryServiceUrl))
+{
+    string primaryUrl = startupAgentOptions.AgentRegistration.PrimaryServiceUrl.TrimEnd('/');
+    builder.Services.AddGameServerApiClients(primaryUrl);
+    builder.Services.AddAgentRegistrationClient(
+        $"{primaryUrl}/hubs/agentregistration",
+        startupAgentOptions.AgentRegistration.ReconnectDelaySeconds);
+}
 
 // Core services
 builder.Services.AddHttpClient();
@@ -87,4 +104,11 @@ app.MapControllers();
 
 Log.Information("GameServer.Windows.Agent initialized and ready.");
 
-app.Run();
+try
+{
+    app.Run();
+}
+finally
+{
+    Log.CloseAndFlush();
+}

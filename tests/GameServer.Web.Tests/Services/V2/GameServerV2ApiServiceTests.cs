@@ -137,7 +137,7 @@ public class GameServerV2ApiServiceTests
         await service.DeleteAsync("srv-1", softDelete: true);
 
         // Assert
-        Assert.Contains("/api/v2/gameservers/srv-1?softDelete=True", requestUriCaptured);
+        Assert.Contains("/api/v2/gameservers/srv-1?softDelete=true", requestUriCaptured, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

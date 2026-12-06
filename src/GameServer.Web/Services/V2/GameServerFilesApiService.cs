@@ -1,6 +1,5 @@
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
-using System.Text.Json;
+using GameServer.API.Client;
 using GameServer.Web.Configurations;
 using GameServer.Web.Models.V2;
 using Microsoft.Extensions.Options;
@@ -10,34 +9,47 @@ namespace GameServer.Web.Services.V2;
 public sealed class GameServerFilesApiService(
     IHttpClientFactory httpClientFactory,
     IOptions<GameServerDockerApi> apiOptions,
-    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null) : IGameServerFilesApiService
+    Services.Auth.JwtAuthenticationStateProvider? authStateProvider = null,
+    IGameServersFilesApi? filesApi = null) : IGameServerFilesApiService
 {
     public async Task<FileListCacheMetrics> GetCacheMetricsAsync(CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        using var response = await client.GetAsync("api/v2/admin/diagnostics/files-cache", cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        return await response.Content.ReadFromJsonAsync<FileListCacheMetrics>(cancellationToken).ConfigureAwait(false)
-            ?? new FileListCacheMetrics();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        var dto = await api.GetFileListCacheMetricsAsync(cancellationToken).ConfigureAwait(false);
+        return dto is null
+            ? new FileListCacheMetrics()
+            : new FileListCacheMetrics
+            {
+                Hits = dto.Hits,
+                Misses = dto.Misses,
+                Writes = dto.Writes,
+                InvalidatedEntries = dto.InvalidatedEntries,
+                ActiveEntries = dto.ActiveEntries,
+                HitRatePercent = dto.HitRatePercent
+            };
     }
 
-    private async Task<HttpClient> CreateClientAsync()
+    private async Task<IGameServersFilesApi> ResolveClientAsync()
     {
+        if (filesApi is not null)
+        {
+            return filesApi;
+        }
+
         var client = httpClientFactory.CreateClient("GameServerApi");
         var baseUri = apiOptions.Value.BaseUri?.TrimEnd('/') ?? "http://localhost:5164";
         client.BaseAddress = new Uri(baseUri + "/");
 
         if (authStateProvider is not null)
         {
-            var token = await authStateProvider.GetTokenAsync();
+            var token = await authStateProvider.GetTokenAsync().ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(token))
             {
                 client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
         }
 
-        return client;
+        return new GameServersFilesApi(client);
     }
 
     public async Task<PagedFileList> ListFilesAsync(
@@ -49,36 +61,31 @@ public sealed class GameServerFilesApiService(
         string? search = null,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files?volumePath={Uri.EscapeDataString(volumePath)}&page={page}&pageSize={pageSize}";
-        if (!string.IsNullOrWhiteSpace(subPath))
-        {
-            url += $"&subPath={Uri.EscapeDataString(subPath)}";
-        }
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            url += $"&search={Uri.EscapeDataString(search)}";
-        }
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        var dto = await api.ListAsync(
+            serverId,
+            volumePath,
+            subPath ?? string.Empty,
+            page,
+            pageSize,
+            search ?? string.Empty,
+            cancellationToken).ConfigureAwait(false);
 
-        using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        var payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
-
-        var paged = JsonSerializer.Deserialize<PagedFileList>(payload, options);
-        if (paged?.Items is not null)
-        {
-            return paged;
-        }
-
-        var legacyItems = JsonSerializer.Deserialize<List<FileItem>>(payload, options) ?? [];
         return new PagedFileList
         {
-            Items = legacyItems,
-            TotalCount = legacyItems.Count,
-            Page = page,
-            PageSize = pageSize
+            Items = dto?.Items?.Select(i => new FileItem
+            {
+                Name = i.Name ?? string.Empty,
+                Path = i.Path ?? string.Empty,
+                IsDirectory = i.IsDirectory,
+                Size = i.Size,
+                LastModified = i.LastModified.UtcDateTime,
+                Extension = i.Extension,
+                Permissions = i.Permissions
+            }).ToList() ?? [],
+            TotalCount = dto?.TotalCount ?? 0,
+            Page = dto?.Page ?? page,
+            PageSize = dto?.PageSize ?? pageSize
         };
     }
 
@@ -88,12 +95,9 @@ public sealed class GameServerFilesApiService(
         string subPath,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files/content?volumePath={Uri.EscapeDataString(volumePath)}&subPath={Uri.EscapeDataString(subPath)}";
-
-        using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        return await api.GetContentAsync(serverId, volumePath, subPath, cancellationToken).ConfigureAwait(false)
+            ?? string.Empty;
     }
 
     public async Task SaveContentAsync(
@@ -103,11 +107,13 @@ public sealed class GameServerFilesApiService(
         string content,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files/content?volumePath={Uri.EscapeDataString(volumePath)}&subPath={Uri.EscapeDataString(subPath)}";
-
-        using var response = await client.PutAsJsonAsync(url, new { Content = content }, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        await api.SaveContentAsync(
+            serverId,
+            volumePath,
+            subPath,
+            new SaveFileContentRequestDto { Content = content },
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<byte[]> DownloadAsync(
@@ -116,12 +122,8 @@ public sealed class GameServerFilesApiService(
         string subPath,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files/download?volumePath={Uri.EscapeDataString(volumePath)}&subPath={Uri.EscapeDataString(subPath)}";
-
-        using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        return await api.DownloadBytesAsync(serverId, volumePath, subPath, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UploadAsync(
@@ -132,20 +134,13 @@ public sealed class GameServerFilesApiService(
         Stream contentStream,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files/upload?volumePath={Uri.EscapeDataString(volumePath)}";
-        if (!string.IsNullOrWhiteSpace(subPath))
-        {
-            url += $"&subPath={Uri.EscapeDataString(subPath)}";
-        }
-
-        using var content = new MultipartFormDataContent();
-        using var streamContent = new StreamContent(contentStream);
-        streamContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        content.Add(streamContent, "file", fileName);
-
-        using var response = await client.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        await api.UploadAsync(
+            serverId,
+            volumePath,
+            subPath ?? string.Empty,
+            new FileParameter(contentStream, fileName, "application/octet-stream"),
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task CreateDirectoryAsync(
@@ -154,11 +149,8 @@ public sealed class GameServerFilesApiService(
         string subPath,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files/directory?volumePath={Uri.EscapeDataString(volumePath)}&subPath={Uri.EscapeDataString(subPath)}";
-
-        using var response = await client.PostAsync(url, content: null, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        await api.CreateDirectoryAsync(serverId, volumePath, subPath, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(
@@ -168,10 +160,7 @@ public sealed class GameServerFilesApiService(
         bool recursive = false,
         CancellationToken cancellationToken = default)
     {
-        using var client = await CreateClientAsync().ConfigureAwait(false);
-        var url = $"api/v2/gameservers/{Uri.EscapeDataString(serverId)}/files?volumePath={Uri.EscapeDataString(volumePath)}&subPath={Uri.EscapeDataString(subPath)}&recursive={recursive}";
-
-        using var response = await client.DeleteAsync(url, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        var api = await ResolveClientAsync().ConfigureAwait(false);
+        await api.DeleteAsync(serverId, volumePath, subPath, recursive, cancellationToken).ConfigureAwait(false);
     }
 }

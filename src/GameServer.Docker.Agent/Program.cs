@@ -1,4 +1,5 @@
 using Docker.DotNet;
+using GameServer.API.Client.Extensions;
 using GameServer.Docker.Agent.Interfaces;
 using GameServer.Docker.Agent.Services;
 using GameServer.Docker.Agent.Configurations;
@@ -76,8 +77,19 @@ builder.Services.AddSingleton<IDockerClient>(sp =>
 });
 
 // Configure Agent Registration options
-builder.Services.Configure<AgentRegistrationOptions>(builder.Configuration.GetSection("AgentRegistration"));
+IConfigurationSection agentRegistrationSection = builder.Configuration.GetSection("AgentRegistration");
+builder.Services.Configure<AgentRegistrationOptions>(agentRegistrationSection);
 builder.Services.AddSingleton(runtimeConfigurationSource.Provider);
+
+AgentRegistrationOptions startupRegOptions = agentRegistrationSection.Get<AgentRegistrationOptions>() ?? new AgentRegistrationOptions();
+if (!string.IsNullOrWhiteSpace(startupRegOptions.PrimaryServiceUrl))
+{
+    string primaryUrl = startupRegOptions.PrimaryServiceUrl.TrimEnd('/');
+    builder.Services.AddGameServerApiClients(primaryUrl);
+    builder.Services.AddAgentRegistrationClient(
+        $"{primaryUrl}/hubs/agentregistration",
+        startupRegOptions.ReconnectDelaySeconds?.ToArray());
+}
 
 // Register services
 builder.Services.AddSingleton<IContainerService, ContainerService>();
