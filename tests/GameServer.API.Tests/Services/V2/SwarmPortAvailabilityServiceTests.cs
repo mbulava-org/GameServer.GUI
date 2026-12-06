@@ -78,4 +78,52 @@ public class SwarmPortAvailabilityServiceTests
         Assert.True(results[4].IsAvailable);
         Assert.Null(results[4].Reason);
     }
+
+    [Fact]
+    public async Task CheckPortsAsync_ExcludesTraefikPortsOwnedExclusivelyByExcludedServer()
+    {
+        var serviceOps = new Mock<IServiceOperations>();
+        serviceOps.Setup(s => s.ListServicesAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new SwarmService
+                {
+                    ID = "svc-traefik",
+                    Spec = new ServiceSpec { Name = "traefik_traefik" },
+                    Endpoint = new Endpoint
+                    {
+                        Ports =
+                        [
+                            new PortConfig { PublishedPort = 443, Protocol = "tcp" },
+                            new PortConfig { PublishedPort = 7777, Protocol = "udp" }
+                        ]
+                    }
+                }
+            ]);
+
+        var nlb = new Mock<ITraefikWindowsNlbService>();
+        nlb.Setup(n => n.GetServerNlbPortKeys("aska-01"))
+            .Returns(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "7777/udp" });
+        nlb.Setup(n => n.GetActiveNlbPortKeys("aska-01"))
+            .Returns(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        nlb.Setup(n => n.GetServerNlbPortKeys("aska-02"))
+            .Returns(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        nlb.Setup(n => n.GetActiveNlbPortKeys("aska-02"))
+            .Returns(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "7777/udp" });
+
+        var networkOptions = new NetworkOptions { TraefikServiceName = "traefik_traefik" };
+        var portAllocation = new PortAllocation { StartPort = 2000, EndPort = 40000 };
+
+        var service = new SwarmPortAvailabilityService(
+            serviceOps.Object,
+            portAllocation,
+            nlb.Object,
+            NullLogger<SwarmPortAvailabilityService>.Instance,
+            networkOptions);
+
+        var selfResults = await service.CheckPortsAsync([new SwarmPortCheckRequest(7777, "udp")], excludeServerId: "aska-01");
+        var otherResults = await service.CheckPortsAsync([new SwarmPortCheckRequest(7777, "udp")], excludeServerId: "aska-02");
+
+        Assert.True(Assert.Single(selfResults).IsAvailable);
+        Assert.False(Assert.Single(otherResults).IsAvailable);
+    }
 }

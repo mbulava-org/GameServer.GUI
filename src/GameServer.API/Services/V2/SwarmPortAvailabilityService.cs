@@ -12,7 +12,8 @@ public sealed class SwarmPortAvailabilityService(
     IServiceOperations serviceOperations,
     PortAllocation portAllocation,
     ITraefikWindowsNlbService traefikWindowsNlbService,
-    ILogger<SwarmPortAvailabilityService> logger) : ISwarmPortAvailabilityService
+    ILogger<SwarmPortAvailabilityService> logger,
+    NetworkOptions? networkOptions = null) : ISwarmPortAvailabilityService
 {
     public async Task<IReadOnlyList<SwarmPortAvailabilityResult>> CheckPortsAsync(
         IEnumerable<SwarmPortCheckRequest> ports,
@@ -101,6 +102,16 @@ public sealed class SwarmPortAvailabilityService(
                 return occupied;
             }
 
+            var traefikServiceName = networkOptions?.TraefikServiceName;
+            IReadOnlySet<string>? excludedServerOwnNlbPorts = null;
+            IReadOnlySet<string>? otherServersNlbPorts = null;
+
+            if (!string.IsNullOrWhiteSpace(excludeServerId) && !string.IsNullOrWhiteSpace(traefikServiceName))
+            {
+                excludedServerOwnNlbPorts = traefikWindowsNlbService.GetServerNlbPortKeys(excludeServerId);
+                otherServersNlbPorts = traefikWindowsNlbService.GetActiveNlbPortKeys(excludeServerId);
+            }
+
             foreach (var service in services)
             {
                 string? serviceServerId = null;
@@ -116,11 +127,25 @@ public sealed class SwarmPortAvailabilityService(
                     continue;
                 }
 
+                var isTraefikService = !string.IsNullOrWhiteSpace(traefikServiceName) &&
+                    string.Equals(service.Spec?.Name, traefikServiceName, StringComparison.OrdinalIgnoreCase);
+
                 foreach (var endpointPort in service.Endpoint?.Ports ?? [])
                 {
                     if (endpointPort.PublishedPort > 0)
                     {
-                        occupied.Add($"{endpointPort.PublishedPort}/{NormalizeProtocol(endpointPort.Protocol)}");
+                        var portKey = $"{endpointPort.PublishedPort}/{NormalizeProtocol(endpointPort.Protocol)}";
+
+                        // Do not treat the Traefik entrypoint owned exclusively by excludeServerId as a self-conflict.
+                        if (isTraefikService &&
+                            excludedServerOwnNlbPorts is not null &&
+                            excludedServerOwnNlbPorts.Contains(portKey) &&
+                            (otherServersNlbPorts is null || !otherServersNlbPorts.Contains(portKey)))
+                        {
+                            continue;
+                        }
+
+                        occupied.Add(portKey);
                     }
                 }
             }

@@ -211,6 +211,11 @@ namespace GameServer.Docker.Agent.Controllers
                     currentSpec.TaskTemplate.ContainerSpec.User = string.IsNullOrWhiteSpace(request.User) ? null : request.User;
                 }
 
+                if (request.Args != null)
+                {
+                    currentSpec.TaskTemplate.ContainerSpec.Args = request.Args;
+                }
+
                 if (request.Replicas.HasValue)
                 {
                     currentSpec.Mode ??= new ServiceMode();

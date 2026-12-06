@@ -18,6 +18,7 @@ namespace GameServer.Docker.Agent.Models
         public bool? TTY { get; set; }
         public List<string>? DnsNameservers { get; set; }
         public string? User { get; set; }
+        public List<string>? Args { get; set; }
     }
 
     public class PortMapping
@@ -77,6 +78,7 @@ namespace GameServer.Docker.Agent.Models
         public bool? TTY { get; set; }
         public List<string>? DnsNameservers { get; set; }
         public string? User { get; set; }
+        public List<string>? Args { get; set; }
     }
 
     /// <summary>

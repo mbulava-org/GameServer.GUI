@@ -38,4 +38,16 @@ public interface ITraefikWindowsNlbService
     /// Windows NLB route files (optionally excluding a specific server).
     /// </summary>
     IReadOnlySet<string> GetActiveNlbPortKeys(string? excludeServerId = null);
+
+    /// <summary>
+    /// Returns the set of NLB <c>"port/protocol"</c> keys currently defined in the dynamic route file
+    /// for a specific Windows server.
+    /// </summary>
+    IReadOnlySet<string> GetServerNlbPortKeys(string serverId);
+
+    /// <summary>
+    /// Forces a rolling restart of the configured Traefik Swarm service via Docker Swarm.
+    /// Returns <c>true</c> if the restart was triggered, or <c>false</c> if Traefik service management is not configured.
+    /// </summary>
+    Task<bool> RestartTraefikServiceAsync(CancellationToken cancellationToken = default);
 }

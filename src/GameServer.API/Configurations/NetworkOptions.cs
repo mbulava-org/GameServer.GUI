@@ -83,5 +83,19 @@ namespace GameServer.API.Configurations
         /// Supports the <c>{port}</c> placeholder. Default: <c>"udp-{port}"</c>.
         /// </summary>
         public string TraefikUdpEntryPointFormat { get; set; } = "udp-{port}";
+
+        /// <summary>
+        /// The Docker Swarm service name of the Traefik instance (e.g. <c>"traefik"</c> or <c>"traefik_traefik"</c>).
+        /// When set, adding or removing Windows NLB entrypoints updates the Traefik Swarm service's
+        /// CLI <c>--entrypoints.*</c> arguments and published ports and triggers a rolling restart.
+        /// </summary>
+        public string? TraefikServiceName { get; set; }
+
+        /// <summary>
+        /// Whether to automatically manage Traefik Swarm service CLI <c>--entrypoints.*</c> args,
+        /// published ingress ports, and rolling restarts when Windows NLB routes change.
+        /// Default: true
+        /// </summary>
+        public bool AutoManageTraefikEntryPoints { get; set; } = true;
     }
 }

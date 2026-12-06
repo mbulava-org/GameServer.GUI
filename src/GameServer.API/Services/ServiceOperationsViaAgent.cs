@@ -130,7 +130,8 @@ namespace GameServer.API.Services
                 Networks = parameters.Service.TaskTemplate?.Networks?.Select(n => n.Target).ToList(),
                 TTY = parameters.Service.TaskTemplate?.ContainerSpec?.TTY,
                 DnsNameservers = parameters.Service.TaskTemplate?.ContainerSpec?.DNSConfig?.Nameservers?.ToList(),
-                User = parameters.Service.TaskTemplate?.ContainerSpec?.User
+                User = parameters.Service.TaskTemplate?.ContainerSpec?.User,
+                Args = parameters.Service.TaskTemplate?.ContainerSpec?.Args?.ToList()
             };
 
             var httpClient = _httpClientFactory.CreateClient();
