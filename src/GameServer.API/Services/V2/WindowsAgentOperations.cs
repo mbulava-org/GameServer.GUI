@@ -94,6 +94,28 @@ public sealed class WindowsAgentOperations(
         return await response.Content.ReadFromJsonAsync<WindowsProcessStats>(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<string>?> GetServerLogsAsync(string agentUrl, string serverId, int tail = 100, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
+
+        using var client = CreateClient(agentUrl);
+        var response = await client.GetAsync($"api/servers/{Uri.EscapeDataString(serverId)}/logs?tail={Math.Max(1, tail)}", cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var payload = await response.Content.ReadFromJsonAsync<WindowsProcessLogsResponse>(cancellationToken).ConfigureAwait(false);
+        return payload?.Logs;
+    }
+
+    private sealed record WindowsProcessLogsResponse
+    {
+        public string ServerId { get; init; } = string.Empty;
+        public List<string> Logs { get; init; } = [];
+    }
+
     public async Task<WindowsSteamCmdJobResult?> InstallOrUpdateSteamAppAsync(
         string agentUrl,
         WindowsSteamAppInstallRequest request,

@@ -168,14 +168,23 @@ public sealed class ServerLogAggregator : IServerLogAggregator, IAsyncDisposable
                 }
 
                 var resourceMonitor = scope.ServiceProvider.GetService<IServerResourceMonitor>();
+                var gameTypeRepo = scope.ServiceProvider.GetService<Repositories.V2.IGameTypeRepository>();
+                var isWindowsServer = false;
+                if (gameTypeRepo != null)
+                {
+                    var gameTypes = await gameTypeRepo.GetAllAsync(includeInactive: true).ConfigureAwait(false);
+                    var matchingGameType = gameTypes?.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == server.GameTypeRevisionId));
+                    isWindowsServer = string.Equals(matchingGameType?.Type, "windows", StringComparison.OrdinalIgnoreCase);
+                }
+
                 Models.NodeAgentEndpoint? agent = null;
                 string? containerId = null;
 
                 // Retry resolution for servers that are starting up and may take a moment for the container and agent to register
                 for (var attempt = 0; attempt < 12 && !cancellationToken.IsCancellationRequested; attempt++)
                 {
-                    // Strategy 1: Check resource monitor for active container IDs
-                    if (resourceMonitor != null)
+                    // Strategy 1: Check resource monitor for active container IDs (Docker servers)
+                    if (!isWindowsServer && resourceMonitor != null)
                     {
                         var snapshot = await resourceMonitor.GetSnapshotAsync(_serverId, cancellationToken).ConfigureAwait(false);
                         var activeContainerId = snapshot?.ContainerIds?.FirstOrDefault();
@@ -203,6 +212,20 @@ public sealed class ServerLogAggregator : IServerLogAggregator, IAsyncDisposable
                         containerId = await Hubs.ServerLogsHub.ResolveContainerIdAsync(agent, _serverId, cancellationToken).ConfigureAwait(false);
                         if (!string.IsNullOrWhiteSpace(containerId))
                         {
+                            break;
+                        }
+                    }
+
+                    // Strategy 3: For Windows servers (including during provisioning/SteamCMD before process start),
+                    // route directly to the registered Windows agent.
+                    if (isWindowsServer)
+                    {
+                        var allAgents = await discovery.DiscoverAgentsAsync().ConfigureAwait(false);
+                        agent = allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
+                            ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+                        if (agent != null)
+                        {
+                            containerId = _serverId;
                             break;
                         }
                     }

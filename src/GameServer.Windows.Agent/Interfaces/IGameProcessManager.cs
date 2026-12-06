@@ -11,6 +11,7 @@ public interface IGameProcessManager
     IReadOnlyList<GameServerProcessInfo> GetAllServers();
     ProcessLogsResponse GetLogs(string serverId, int tailLines = 100);
     IAsyncEnumerable<string> StreamLogsAsync(string serverId, bool includeHistory = true, int historyTailLines = 100, CancellationToken cancellationToken = default);
+    void AppendServerLog(string serverId, string line) { }
     Task<SendCommandResponse> SendCommandAsync(string serverId, SendCommandRequest request, CancellationToken cancellationToken = default);
     ProcessStatsSnapshot? GetStats(string serverId);
     IAsyncEnumerable<ProcessStatsSnapshot> StreamStatsAsync(string serverId, TimeSpan? interval = null, CancellationToken cancellationToken = default);

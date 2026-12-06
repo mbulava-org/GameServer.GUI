@@ -33,6 +33,12 @@ public interface IWindowsAgentOperations
     Task<WindowsProcessStats?> GetServerStatsAsync(string agentUrl, string serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Fetch recent log lines from a Windows game server's circular buffer (including provisioning logs).
+    /// </summary>
+    Task<IReadOnlyList<string>?> GetServerLogsAsync(string agentUrl, string serverId, int tail = 100, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>?>(null);
+
+    /// <summary>
     /// Installs or updates a Steam dedicated server app on the specified Windows Agent via SteamCMD.
     /// </summary>
     Task<WindowsSteamCmdJobResult?> InstallOrUpdateSteamAppAsync(string agentUrl, WindowsSteamAppInstallRequest request, CancellationToken cancellationToken = default);

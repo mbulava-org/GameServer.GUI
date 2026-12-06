@@ -74,4 +74,42 @@ public class NodeAgentDiscoveryServiceTests
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Exactly(3));
     }
+
+    [Fact]
+    public async Task GetAgentForServerAsync_WhenOnlyWindowsAgentConnected_DoesNotCallDockerContainersEndpoint()
+    {
+        var logger = new Mock<ILogger<NodeAgentDiscoveryService>>();
+        var httpClientFactory = new Mock<IHttpClientFactory>(MockBehavior.Strict);
+        var serviceProvider = new Mock<IServiceProvider>();
+        var agentRegistry = new Mock<IAgentRegistry>();
+        var udpAgentRegistry = new Mock<IUdpAgentRegistry>();
+
+        var winAgent = new NodeAgentEndpoint
+        {
+            NodeId = "win-1",
+            NodeName = "DEV-WIN-GAMES01",
+            HostType = "windows",
+            InternalUrl = "http://192.168.54.130:5180",
+            IsHealthy = true,
+            LastHeartbeat = DateTime.UtcNow
+        };
+
+        agentRegistry.Setup(r => r.GetAllAgents()).Returns([winAgent]);
+        udpAgentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        agentRegistry.Setup(r => r.GetAgentForServer("srv-win")).Returns((NodeAgentEndpoint?)null);
+
+        var service = new NodeAgentDiscoveryService(
+            logger.Object,
+            httpClientFactory.Object,
+            serviceProvider.Object,
+            new NodeAgentOptions(),
+            agentRegistry.Object,
+            udpAgentRegistry.Object);
+
+        var result = await service.GetAgentForServerAsync("srv-win");
+        Assert.Null(result);
+
+        // Strict mock guarantees httpClientFactory.CreateClient was never called for /containers
+        httpClientFactory.VerifyNoOtherCalls();
+    }
 }

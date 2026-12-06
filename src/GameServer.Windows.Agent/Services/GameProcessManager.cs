@@ -14,6 +14,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
     private readonly ILogger<GameProcessManager> _logger;
     private readonly WindowsAgentOptions _options;
     private readonly ConcurrentDictionary<string, ManagedServerContext> _servers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ProcessLogRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public GameProcessManager(
@@ -33,6 +34,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(request.ServerId);
 
         _logger.LogInformation("Starting game server '{ServerId}' ({Name})", request.ServerId, request.Name);
+        AppendServerLog(request.ServerId, $"[SYSTEM] Starting game server '{request.Name}' ({request.ServerId})...");
 
         var context = _servers.GetOrAdd(request.ServerId, id => new ManagedServerContext
         {
@@ -52,7 +54,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
                 RconPort = request.RconPort,
                 RconPassword = request.RconPassword
             },
-            LogBuffer = new ProcessLogRingBuffer(_options.ProcessSupervision.LogBufferSizeLines)
+            LogBuffer = GetOrCreateLogBuffer(id)
         });
 
         // Update instance details if provided
@@ -309,15 +311,16 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
 
     public ProcessLogsResponse GetLogs(string serverId, int tailLines = 100)
     {
-        if (!_servers.TryGetValue(serverId, out var context))
-        {
-            throw new KeyNotFoundException($"Server '{serverId}' not found.");
-        }
+        var logs = _servers.TryGetValue(serverId, out var context)
+            ? context.LogBuffer.GetTail(tailLines)
+            : _logBuffers.TryGetValue(serverId, out var buffer)
+                ? buffer.GetTail(tailLines)
+                : [];
 
         return new ProcessLogsResponse
         {
             ServerId = serverId,
-            Logs = context.LogBuffer.GetTail(tailLines)
+            Logs = logs
         };
     }
 
@@ -327,16 +330,31 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
         int historyTailLines = 100,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (!_servers.TryGetValue(serverId, out var context))
-        {
-            throw new KeyNotFoundException($"Server '{serverId}' not found.");
-        }
+        var buffer = _servers.TryGetValue(serverId, out var context)
+            ? context.LogBuffer
+            : GetOrCreateLogBuffer(serverId);
 
-        await foreach (var line in context.LogBuffer.StreamLogsAsync(includeHistory, historyTailLines, cancellationToken))
+        await foreach (var line in buffer.StreamLogsAsync(includeHistory, historyTailLines, cancellationToken))
         {
             yield return line;
         }
     }
+
+    public void AppendServerLog(string serverId, string line)
+    {
+        if (string.IsNullOrWhiteSpace(serverId) || string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        var buffer = _servers.TryGetValue(serverId, out var context)
+            ? context.LogBuffer
+            : GetOrCreateLogBuffer(serverId);
+        buffer.Append($"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}] {line}");
+    }
+
+    private ProcessLogRingBuffer GetOrCreateLogBuffer(string serverId)
+        => _logBuffers.GetOrAdd(serverId, _ => new ProcessLogRingBuffer(_options.ProcessSupervision.LogBufferSizeLines));
 
     public async Task<SendCommandResponse> SendCommandAsync(string serverId, SendCommandRequest request, CancellationToken cancellationToken = default)
     {

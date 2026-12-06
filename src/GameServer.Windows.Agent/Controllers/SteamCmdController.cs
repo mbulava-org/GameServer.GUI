@@ -13,15 +13,18 @@ public class SteamCmdController : ControllerBase
     private readonly ISteamCmdService _steamCmdService;
     private readonly ILogger<SteamCmdController> _logger;
     private readonly StorageOptions _storageOptions;
+    private readonly IGameProcessManager? _processManager;
 
     public SteamCmdController(
         ISteamCmdService steamCmdService,
         ILogger<SteamCmdController> logger,
-        IOptions<WindowsAgentOptions>? options = null)
+        IOptions<WindowsAgentOptions>? options = null,
+        IGameProcessManager? processManager = null)
     {
         _steamCmdService = steamCmdService;
         _logger = logger;
         _storageOptions = options?.Value.Storage ?? new StorageOptions();
+        _processManager = processManager;
     }
 
     /// <summary>
@@ -75,17 +78,47 @@ public class SteamCmdController : ControllerBase
                 request.InstallDirectory = Environment.ExpandEnvironmentVariables(request.InstallDirectory.Trim());
             }
 
-            _logger.LogInformation("Received SteamCMD install request for App {AppId}", request.AppId);
-            var result = await _steamCmdService.InstallOrUpdateAppAsync(request, null, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Received SteamCMD install request for App {AppId} (ServerId={ServerId})", request.AppId, request.ServerId);
+
+            IProgress<SteamCmdProgressEvent>? progress = null;
+            if (!string.IsNullOrWhiteSpace(request.ServerId) && _processManager is not null)
+            {
+                _processManager.AppendServerLog(
+                    request.ServerId,
+                    $"[SteamCMD] Starting install/update for App {request.AppId} in '{request.InstallDirectory}'...");
+
+                progress = new SyncProgress<SteamCmdProgressEvent>(evt =>
+                {
+                    if (!string.IsNullOrWhiteSpace(evt.RawOutput))
+                    {
+                        _processManager.AppendServerLog(request.ServerId, $"[SteamCMD] {evt.RawOutput}");
+                    }
+                });
+            }
+
+            var result = await _steamCmdService.InstallOrUpdateAppAsync(request, progress, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(request.ServerId) && _processManager is not null)
+            {
+                _processManager.AppendServerLog(request.ServerId, $"[SteamCMD] {result.Message}");
+            }
+
             return Ok(result);
         }
         catch (ArgumentException ex)
         {
+            if (!string.IsNullOrWhiteSpace(request.ServerId) && _processManager is not null)
+            {
+                _processManager.AppendServerLog(request.ServerId, $"[SteamCMD] Error: {ex.Message}");
+            }
             return BadRequest(new { error = ex.Message });
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error installing/updating App {AppId}", request.AppId);
+            if (!string.IsNullOrWhiteSpace(request.ServerId) && _processManager is not null)
+            {
+                _processManager.AppendServerLog(request.ServerId, $"[SteamCMD] Failed: {ex.Message}");
+            }
             return StatusCode(500, new { error = ex.Message });
         }
     }
@@ -166,5 +199,10 @@ public class SteamCmdController : ControllerBase
 
         fullPath = candidate;
         return true;
+    }
+
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
     }
 }

@@ -245,9 +245,11 @@ namespace GameServer.API.Services
                 return udpAgent;
             }
 
-            // Fallback: probe healthy agents directly
+            // Fallback: probe healthy Docker agents directly (Windows agents do not host Docker containers)
             var allAgents = await DiscoverAgentsAsync().ConfigureAwait(false);
-            var healthyAgents = allAgents.Where(a => a.IsHealthy).ToList();
+            var healthyAgents = allAgents
+                .Where(a => a.IsHealthy && !string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+                .ToList();
             if (healthyAgents.Count > 0)
             {
                 var probeTasks = healthyAgents.Select(async agent =>
@@ -396,12 +398,12 @@ namespace GameServer.API.Services
         private async Task<NodeAgentEndpoint?> DiscoverAgentForServerViaAgentsAsync(string serverId)
         {
             var agents = (await DiscoverAgentsAsync().ConfigureAwait(false))
-                .Where(a => a.IsHealthy)
+                .Where(a => a.IsHealthy && !string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             if (agents.Count == 0)
             {
-                _logger.LogWarning("No healthy agents available to locate server {ServerId}", serverId);
+                _logger.LogDebug("No healthy Docker agents available to probe for server {ServerId}", serverId);
                 return null;
             }
 

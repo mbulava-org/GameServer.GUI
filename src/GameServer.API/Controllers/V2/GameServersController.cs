@@ -20,7 +20,9 @@ public sealed class GameServersController(
     Interfaces.IServiceOperations? serviceOperations = null,
     Services.NodeAgentClient? nodeAgentClient = null,
     Interfaces.INodeAgentDiscovery? nodeAgentDiscovery = null,
-    IContainerImageUpdateService? imageUpdateService = null) : ControllerBase
+    IContainerImageUpdateService? imageUpdateService = null,
+    Interfaces.IWindowsAgentOperations? windowsAgentOperations = null,
+    Repositories.V2.IGameTypeRepository? gameTypeRepository = null) : ControllerBase
 {
     /// <summary>
     /// Gets the V2 GameServer list.
@@ -862,6 +864,38 @@ public sealed class GameServersController(
         try
         {
             List<string>? logs = null;
+
+            // Check if this is a Windows server first so we never probe Docker /containers endpoints for it.
+            var isWindowsServer = false;
+            if (gameTypeRepository is not null)
+            {
+                var gameTypes = await gameTypeRepository.GetAllAsync(includeInactive: true);
+                var matchingGameType = gameTypes?.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == server.GameTypeRevisionId));
+                isWindowsServer = string.Equals(matchingGameType?.Type, "windows", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (isWindowsServer)
+            {
+                if (windowsAgentOperations is not null)
+                {
+                    var winAgent = await nodeAgentDiscovery.GetAgentForServerAsync(serverId);
+                    if (winAgent is null || !string.Equals(winAgent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync();
+                        winAgent = allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
+                            ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    if (winAgent is not null)
+                    {
+                        var winLogs = await windowsAgentOperations.GetServerLogsAsync(winAgent.InternalUrl, serverId, tail, cancellationToken);
+                        logs = winLogs?.ToList();
+                    }
+                }
+
+                var winText = logs != null && logs.Count > 0 ? string.Join("\n", logs) : string.Empty;
+                return Content(winText, "text/plain; charset=utf-8");
+            }
 
             if (!string.IsNullOrWhiteSpace(instanceId))
             {

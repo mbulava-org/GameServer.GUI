@@ -251,6 +251,7 @@ public sealed class SteamCmdService : ISteamCmdService
                     outputLines.Add(e.Data);
                 }
 
+                _logger.LogInformation("[SteamCMD:{JobId}] {Line}", jobId, e.Data);
                 var parsed = SteamCmdOutputParser.ParseLine(e.Data, jobId, appId);
                 progress?.Report(parsed);
             };
@@ -263,12 +264,13 @@ public sealed class SteamCmdService : ISteamCmdService
                     outputLines.Add($"[STDERR] {e.Data}");
                 }
 
+                _logger.LogWarning("[SteamCMD:{JobId} STDERR] {Line}", jobId, e.Data);
                 progress?.Report(new SteamCmdProgressEvent
                 {
                     JobId = jobId,
                     AppId = appId,
                     State = "Error",
-                    RawOutput = e.Data
+                    RawOutput = $"[STDERR] {e.Data}"
                 });
             };
 
@@ -287,6 +289,17 @@ public sealed class SteamCmdService : ISteamCmdService
 
             var success = process.ExitCode == 0 || outputLines.Any(l => l.Contains("Success!", StringComparison.OrdinalIgnoreCase) || l.Contains("already up to date", StringComparison.OrdinalIgnoreCase));
             var message = success ? "SteamCMD operation completed successfully." : $"SteamCMD operation finished with exit code {process.ExitCode}.";
+
+            if (success)
+            {
+                _logger.LogInformation("SteamCMD job {JobId} for App {AppId} completed in {ElapsedMs}ms (ExitCode={ExitCode})",
+                    jobId, appId, stopwatch.ElapsedMilliseconds, process.ExitCode);
+            }
+            else
+            {
+                _logger.LogError("SteamCMD job {JobId} for App {AppId} failed in {ElapsedMs}ms (ExitCode={ExitCode}). Output lines: {LineCount}",
+                    jobId, appId, stopwatch.ElapsedMilliseconds, process.ExitCode, outputLines.Count);
+            }
 
             _logger.LogInformation("SteamCMD job {JobId} finished in {Duration:g} with exit code {ExitCode} (Success={Success})",
                 jobId, stopwatch.Elapsed, process.ExitCode, success);

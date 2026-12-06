@@ -84,6 +84,11 @@ namespace GameServer.API.Hubs
             string serverId,
             CancellationToken cancellationToken)
         {
+            if (string.Equals(agent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
             // Use the Node Agent's container listing endpoint with a label filter.
             // The agent mirrors Docker's list endpoint and returns containers whose labels match.
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
