@@ -59,11 +59,30 @@ namespace GameServer.API.Configurations
         public string ResponseBodyRewritePluginName { get; set; } = "plugin-rewritebody";
 
         /// <summary>
-        /// Whether to generate Traefik dynamic file-provider TCP/UDP forwarding rules
-        /// for game servers hosted on Windows Agents.
+        /// Whether to enable Docker Swarm NLB TCP/UDP port forwarding for game servers hosted on Windows Agents.
         /// Default: true
         /// </summary>
         public bool EnableWindowsNlbForwarding { get; set; } = true;
+
+        /// <summary>
+        /// Strategy used to forward Docker Swarm ingress TCP/UDP ports to Windows Agents:
+        /// <list type="bullet">
+        ///   <item><description><c>"swarm-proxy"</c> (default): deploys a lightweight per-server <c>nginx:alpine</c> TCP/UDP stream proxy Swarm service (<c>winproxy-{serverId}</c>) so Traefik and other servers are never touched or restarted.</description></item>
+        ///   <item><description><c>"traefik"</c>: legacy mode that writes Traefik dynamic YAML files and reconciles entrypoints on the shared Traefik Swarm service.</description></item>
+        /// </list>
+        /// </summary>
+        public string WindowsNlbMode { get; set; } = "swarm-proxy";
+
+        /// <summary>
+        /// Container image used for per-server Windows Agent TCP/UDP proxy services when <see cref="WindowsNlbMode"/> is <c>"swarm-proxy"</c>.
+        /// Must include nginx with the stream module (default: <c>"nginx:alpine"</c>).
+        /// </summary>
+        public string WindowsProxyImage { get; set; } = "nginx:alpine";
+
+        /// <summary>
+        /// Service name prefix for per-server Windows Agent proxy Swarm services. Default: <c>"winproxy-"</c>.
+        /// </summary>
+        public string WindowsProxyServicePrefix { get; set; } = "winproxy-";
 
         /// <summary>
         /// Directory watched by Traefik's file provider where per-server dynamic YAML files

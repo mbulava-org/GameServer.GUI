@@ -245,7 +245,22 @@ namespace GameServer.API
                 builder.Services.AddScoped<ServicesV2.MountTypeHandlers.IMountTypeHandlerFactory, ServicesV2.MountTypeHandlers.MountTypeHandlerFactory>();
                 builder.Services.AddScoped<ServicesV2.IGameServerFilesService, ServicesV2.GameServerFilesService>();
                 builder.Services.AddScoped<Interfaces.IWindowsAgentOperations, ServicesV2.WindowsAgentOperations>();
-                builder.Services.AddSingleton<Interfaces.ITraefikWindowsNlbService, ServicesV2.TraefikWindowsNlbService>();
+                builder.Services.AddSingleton<Interfaces.ITraefikWindowsNlbService>(sp =>
+                {
+                    var netOpts = sp.GetRequiredService<Configurations.NetworkOptions>();
+                    if (string.Equals(netOpts.WindowsNlbMode, "traefik", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new ServicesV2.TraefikWindowsNlbService(
+                            netOpts,
+                            sp.GetRequiredService<ILogger<ServicesV2.TraefikWindowsNlbService>>(),
+                            sp.GetService<Interfaces.IServiceOperations>());
+                    }
+
+                    return new ServicesV2.SwarmWindowsProxyNlbService(
+                        netOpts,
+                        sp.GetRequiredService<ILogger<ServicesV2.SwarmWindowsProxyNlbService>>(),
+                        sp.GetService<Interfaces.IServiceOperations>());
+                });
                 builder.Services.AddSingleton<Interfaces.ISwarmPortAvailabilityService, ServicesV2.SwarmPortAvailabilityService>();
                 builder.Services.AddScoped<Interfaces.IAgentMonitoringService, ServicesV2.AgentMonitoringService>();
                 builder.Services.AddScoped<ServicesV2.IGameServerBackupService, ServicesV2.GameServerBackupService>();

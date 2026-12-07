@@ -10,6 +10,10 @@ public static class WindowsProcessHelper
     private const uint CTRL_C_EVENT = 0;
     private const uint CTRL_BREAK_EVENT = 1;
 
+    private static readonly object ConsoleLock = new();
+
+    private delegate bool ConsoleCtrlDelegate(uint ctrlType);
+
     [DllImport("kernel32.dll")]
     private static extern uint SetErrorMode(uint uMode);
 
@@ -21,6 +25,9 @@ public static class WindowsProcessHelper
 
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
     private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate? handlerRoutine, bool add);
 
     /// <summary>
     /// Suppresses Windows Error Reporting crash dialogs so a crashed game server process
@@ -42,32 +49,48 @@ public static class WindowsProcessHelper
     }
 
     /// <summary>
-    /// Sends a console Ctrl+C event to a target process group to request a graceful shutdown.
+    /// Sends a console Ctrl+C event to a target process group to request a graceful shutdown
+    /// without terminating the calling Windows Agent process.
     /// </summary>
     public static bool SendCtrlC(int processId)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || processId <= 0)
         {
             return false;
         }
 
-        try
+        lock (ConsoleLock)
         {
-            if (AttachConsole((uint)processId))
+            try
             {
+                // Detach from any existing console first so AttachConsole targets only the child's console.
+                FreeConsole();
+
+                if (!AttachConsole((uint)processId))
+                {
+                    return false;
+                }
+
+                // Disable Ctrl+C handling for THIS process before broadcasting CTRL_C_EVENT to the
+                // attached console; otherwise the Windows Agent itself receives Ctrl+C and shuts down.
+                SetConsoleCtrlHandler(null, true);
                 try
                 {
-                    return GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+                    var sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+                    // Allow the asynchronous Win32 control event to finish dispatching while ignored.
+                    Thread.Sleep(200);
+                    return sent;
                 }
                 finally
                 {
                     FreeConsole();
+                    SetConsoleCtrlHandler(null, false);
                 }
             }
-        }
-        catch
-        {
-            // Fall back
+            catch
+            {
+                // Fall back
+            }
         }
 
         return false;

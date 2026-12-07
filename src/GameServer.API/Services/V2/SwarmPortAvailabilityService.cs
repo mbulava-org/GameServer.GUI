@@ -115,10 +115,16 @@ public sealed class SwarmPortAvailabilityService(
             foreach (var service in services)
             {
                 string? serviceServerId = null;
-                if (service.Spec?.Labels is not null &&
-                    service.Spec.Labels.TryGetValue(ServiceLabels.ServerId, out var labelId))
+                if (service.Spec?.Labels is not null)
                 {
-                    serviceServerId = labelId;
+                    if (service.Spec.Labels.TryGetValue(ServiceLabels.ServerId, out var labelId))
+                    {
+                        serviceServerId = labelId;
+                    }
+                    else if (service.Spec.Labels.TryGetValue(SwarmWindowsProxyNlbService.ProxyServerIdLabelKey, out var proxyServerId))
+                    {
+                        serviceServerId = proxyServerId;
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(excludeServerId) &&
