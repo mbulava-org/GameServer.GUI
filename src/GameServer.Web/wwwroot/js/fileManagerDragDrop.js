@@ -94,7 +94,11 @@ window.gameServerFileDragDrop = (function () {
         }
 
         for (const entry of entries) {
-            await walkEntry(entry, entry.name, collected);
+            try {
+                await walkEntry(entry, entry.name, collected);
+            } catch (err) {
+                console.error('Failed to traverse dropped entry', entry && entry.name, err);
+            }
         }
 
         if (collected.length > 0) {

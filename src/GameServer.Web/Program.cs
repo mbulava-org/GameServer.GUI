@@ -58,9 +58,9 @@ namespace GameServer.Web
                     })
                     .AddHubOptions(options =>
                     {
-                        // Raise Blazor Server SignalR receive limit from the 32 KB default to 1 MB so
-                        // larger JS interop payloads (e.g., file manager drag-and-drop metadata) never crash the circuit.
-                        options.MaximumReceiveMessageSize = 1024 * 1024;
+                        // Raise Blazor Server SignalR receive limit from the 32 KB default to 10 MB so
+                        // large folder drag-and-drop metadata payloads and JS stream transfers never crash the circuit.
+                        options.MaximumReceiveMessageSize = 10 * 1024 * 1024;
                     });
                 builder.Services.AddRadzenComponents();
 

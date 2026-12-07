@@ -605,6 +605,7 @@
             }
             catch (Exception ex)
             {
+                Logger.LogError(ex, "Drag-and-drop upload failed for '{FileName}' on server '{ServerId}'", descriptor.RelativePath, ServerId);
                 progress.Error = ex.Message;
             }
             finally
@@ -620,6 +621,7 @@
             "Upload Complete",
             $"{succeeded} of {fileItems.Count} file(s) uploaded.");
 
+        InvalidateListingCacheForCurrentVolume();
         await LoadFilesAsync();
     }
 
