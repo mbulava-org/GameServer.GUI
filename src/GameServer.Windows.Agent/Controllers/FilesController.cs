@@ -268,6 +268,7 @@ public class FilesController : ControllerBase
     /// Upload a file into a server's managed instance directory or an explicit Windows root directory.
     /// </summary>
     [HttpPost("servers/{serverId}/upload")]
+    [RequestSizeLimit(100_000_000)] // 100 MB (matches GameServer.API)
     public async Task<IActionResult> UploadServerFile(
         string serverId,
         [FromQuery] string? subPath,

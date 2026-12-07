@@ -55,6 +55,11 @@ namespace GameServer.Web
                         // Only surface detailed server-side exception text to the browser in Development.
                         // In production (Docker/reverse proxy) keep this off so internal details aren't leaked.
                         options.DetailedErrors = builder.Environment.IsDevelopment();
+                    })
+                    .AddHubOptions(options =>
+                    {
+                        // Allow large folder drag-and-drop metadata payloads and JS stream transfers.
+                        options.MaximumReceiveMessageSize = 10 * 1024 * 1024;
                     });
                 builder.Services.AddRadzenComponents();
 

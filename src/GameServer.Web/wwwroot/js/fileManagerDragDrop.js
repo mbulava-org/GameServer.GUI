@@ -94,12 +94,20 @@ window.gameServerFileDragDrop = (function () {
         }
 
         for (const entry of entries) {
-            await walkEntry(entry, entry.name, collected);
+            try {
+                await walkEntry(entry, entry.name, collected);
+            } catch (err) {
+                console.error('Failed to traverse dropped entry', entry && entry.name, err);
+            }
         }
 
         if (collected.length > 0) {
+            const BATCH_SIZE = 50;
             try {
-                await dotNetRef.invokeMethodAsync('OnFilesDropped', collected);
+                for (let i = 0; i < collected.length; i += BATCH_SIZE) {
+                    const batch = collected.slice(i, i + BATCH_SIZE);
+                    await dotNetRef.invokeMethodAsync('OnFilesDropped', batch);
+                }
             } catch (err) {
                 console.error('OnFilesDropped failed', err);
                 // Clean up any leftover file references on failure.
