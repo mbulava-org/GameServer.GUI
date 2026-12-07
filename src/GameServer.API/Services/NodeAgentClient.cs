@@ -90,7 +90,7 @@ namespace GameServer.API.Services
                 // Handle reconnecting
                 connection.Reconnecting += error =>
                 {
-                    _logger.LogWarning(error, "Reconnecting to {AgentUrl}...", agentUrl);
+                    _logger.LogWarning("Reconnecting to {AgentUrl}... ({Reason})", agentUrl, error?.Message ?? "connection lost");
                     return Task.CompletedTask;
                 };
 

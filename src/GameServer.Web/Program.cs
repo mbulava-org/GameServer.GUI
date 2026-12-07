@@ -55,6 +55,12 @@ namespace GameServer.Web
                         // Only surface detailed server-side exception text to the browser in Development.
                         // In production (Docker/reverse proxy) keep this off so internal details aren't leaked.
                         options.DetailedErrors = builder.Environment.IsDevelopment();
+                    })
+                    .AddHubOptions(options =>
+                    {
+                        // Raise Blazor Server SignalR receive limit from the 32 KB default to 1 MB so
+                        // larger JS interop payloads (e.g., file manager drag-and-drop metadata) never crash the circuit.
+                        options.MaximumReceiveMessageSize = 1024 * 1024;
                     });
                 builder.Services.AddRadzenComponents();
 

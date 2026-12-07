@@ -98,10 +98,25 @@ window.gameServerFileDragDrop = (function () {
         }
 
         if (collected.length > 0) {
+            const batchSize = 50;
+            let batchStarted = false;
             try {
-                await dotNetRef.invokeMethodAsync('OnFilesDropped', collected);
+                if (collected.length <= batchSize) {
+                    await dotNetRef.invokeMethodAsync('OnFilesDropped', collected);
+                } else {
+                    await dotNetRef.invokeMethodAsync('OnDropBatchStart', collected.length);
+                    batchStarted = true;
+                    for (let i = 0; i < collected.length; i += batchSize) {
+                        const chunk = collected.slice(i, i + batchSize);
+                        await dotNetRef.invokeMethodAsync('OnDropBatchChunk', chunk);
+                    }
+                    await dotNetRef.invokeMethodAsync('OnDropBatchComplete');
+                }
             } catch (err) {
                 console.error('OnFilesDropped failed', err);
+                if (batchStarted) {
+                    try { await dotNetRef.invokeMethodAsync('OnDropBatchCancel'); } catch { }
+                }
                 // Clean up any leftover file references on failure.
                 for (const item of collected) {
                     if (item.id) fileStore.delete(item.id);

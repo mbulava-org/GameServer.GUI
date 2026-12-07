@@ -35,6 +35,13 @@ public sealed class WindowsAgentOperations(
 
         using var client = CreateClient(agentUrl);
         var response = await client.PostAsJsonAsync($"api/servers/{Uri.EscapeDataString(serverId)}/stop", request ?? new WindowsStopServerRequest(), cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            logger.LogInformation("Server {ServerId} is not active on Windows agent {Url}; treating as already stopped.",
+                serverId, agentUrl);
+            return null;
+        }
+
         if (!response.IsSuccessStatusCode)
         {
             var error = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);

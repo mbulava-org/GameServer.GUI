@@ -1,6 +1,7 @@
 using Docker.DotNet.Models;
 using GameServer.API.Interfaces;
 using GameServer.API.Models;
+using GameServer.API.Repositories.V2;
 
 namespace GameServer.API.Services.V2;
 
@@ -14,17 +15,20 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
     private readonly INodeAgentDiscovery _nodeAgentDiscovery;
     private readonly GameServerQueryService _gameServerQueryService;
     private readonly ILogger<ServerResourceMonitor> _logger;
+    private readonly IGameTypeRepository? _gameTypeRepository;
 
     public ServerResourceMonitor(
         IServiceOperations serviceOperations,
         INodeAgentDiscovery nodeAgentDiscovery,
         GameServerQueryService gameServerQueryService,
-        ILogger<ServerResourceMonitor> logger)
+        ILogger<ServerResourceMonitor> logger,
+        IGameTypeRepository? gameTypeRepository = null)
     {
         _serviceOperations = serviceOperations;
         _nodeAgentDiscovery = nodeAgentDiscovery;
         _gameServerQueryService = gameServerQueryService;
         _logger = logger;
+        _gameTypeRepository = gameTypeRepository;
     }
 
     /// <inheritdoc />
@@ -42,10 +46,11 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
         }
 
         var serviceName = server.ServiceName;
+        var isWindowsServer = await IsWindowsGameTypeAsync(server.GameTypeRevisionId).ConfigureAwait(false);
 
         while (!cancellationToken.IsCancellationRequested)
         {
-            var usage = await GetSnapshotInternalAsync(serverId, serviceName, cancellationToken).ConfigureAwait(false);
+            var usage = await GetSnapshotInternalAsync(serverId, serviceName, isWindowsServer, cancellationToken).ConfigureAwait(false);
             if (usage != null)
             {
                 yield return usage;
@@ -74,12 +79,33 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
             return null;
         }
 
-        return await GetSnapshotInternalAsync(serverId, server.ServiceName, cancellationToken).ConfigureAwait(false);
+        var isWindowsServer = await IsWindowsGameTypeAsync(server.GameTypeRevisionId).ConfigureAwait(false);
+        return await GetSnapshotInternalAsync(serverId, server.ServiceName, isWindowsServer, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> IsWindowsGameTypeAsync(int gameTypeRevisionId)
+    {
+        if (_gameTypeRepository is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var gameTypes = await _gameTypeRepository.GetAllAsync(includeInactive: true).ConfigureAwait(false);
+            var owner = gameTypes.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == gameTypeRevisionId));
+            return string.Equals(owner?.Type, "windows", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task<ServerResourceUsage?> GetSnapshotInternalAsync(
         string serverId,
         string serviceName,
+        bool isWindowsServer,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -94,6 +120,38 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 {
                     return winUsage;
                 }
+            }
+
+            if (isWindowsServer)
+            {
+                // Server is a Windows game server; do not query Docker Swarm services.
+                // Check registered Windows agents in case the server started/stopped between heartbeats.
+                var allAgents = await _nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
+                foreach (var winAgent in allAgents.Where(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (agent != null && string.Equals(winAgent.InternalUrl, agent.InternalUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var winUsage = await GetWindowsServerSnapshotAsync(winAgent, serverId, cancellationToken).ConfigureAwait(false);
+                    if (winUsage != null)
+                    {
+                        return winUsage;
+                    }
+                }
+
+                // Not active on any Windows agent -> report Stopped so status syncs accurately.
+                return new ServerResourceUsage
+                {
+                    ServerId = serverId,
+                    ServiceId = serverId,
+                    Timestamp = DateTime.UtcNow,
+                    DesiredReplicas = 0,
+                    RunningReplicas = 0,
+                    TaskCount = 0,
+                    LatestTaskState = "Stopped"
+                };
             }
 
             var services = await _serviceOperations.ListServicesAsync(
@@ -277,48 +335,107 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
             }
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            var timestamp = root.TryGetProperty("timestamp", out var tsProp) && tsProp.TryGetDateTime(out var dt)
-                ? dt
-                : DateTime.UtcNow;
-            var cpuPercent = root.TryGetProperty("cpuPercent", out var cpuProp) ? cpuProp.GetDouble() : 0;
-            var memBytes = root.TryGetProperty("memoryWorkingSetBytes", out var memProp) ? memProp.GetInt64() : 0;
-            var blockReadBytes = root.TryGetProperty("blockReadBytes", out var brProp) ? brProp.GetInt64() : 0;
-            var blockWriteBytes = root.TryGetProperty("blockWriteBytes", out var bwProp) ? bwProp.GetInt64() : 0;
-            var networkRxBytes = root.TryGetProperty("networkRxBytes", out var rxProp) ? rxProp.GetInt64() : 0;
-            var networkTxBytes = root.TryGetProperty("networkTxBytes", out var txProp) ? txProp.GetInt64() : 0;
-            var processCount = root.TryGetProperty("processCount", out var procProp) ? procProp.GetInt32() : 0;
-            var threadCount = root.TryGetProperty("threadCount", out var pidsProp) ? pidsProp.GetInt32() : 0;
-            var pids = (ulong)Math.Max(0, processCount > 0 ? processCount : threadCount);
-
-            return new ServerResourceUsage
-            {
-                ServerId = serverId,
-                ServiceId = serverId,
-                Timestamp = timestamp,
-                DesiredReplicas = 1,
-                RunningReplicas = 1,
-                TaskCount = Math.Max(1, processCount),
-                LatestTaskState = "Running",
-                RealTimeStats = new ContainerStats
-                {
-                    ContainerId = serverId,
-                    Timestamp = timestamp,
-                    CpuUsagePercent = cpuPercent,
-                    MemoryUsageBytes = (ulong)Math.Max(0, memBytes),
-                    BlockReadBytes = Math.Max(0, blockReadBytes),
-                    BlockWriteBytes = Math.Max(0, blockWriteBytes),
-                    NetworkRxBytes = Math.Max(0, networkRxBytes),
-                    NetworkTxBytes = Math.Max(0, networkTxBytes),
-                    Pids = pids
-                }
-            };
+            return ParseWindowsStatsSnapshot(serverId, json);
         }
         catch
         {
             return null;
         }
+    }
+
+    internal static ServerResourceUsage ParseWindowsStatsSnapshot(string serverId, string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var timestamp = root.TryGetProperty("timestamp", out var tsProp) && tsProp.TryGetDateTime(out var dt)
+            ? dt
+            : DateTime.UtcNow;
+        var cpuPercent = root.TryGetProperty("cpuPercent", out var cpuProp) ? cpuProp.GetDouble() : 0;
+        var memBytes = root.TryGetProperty("memoryWorkingSetBytes", out var memProp) ? memProp.GetInt64() : 0;
+        var blockReadBytes = root.TryGetProperty("blockReadBytes", out var brProp) ? brProp.GetInt64() : 0;
+        var blockWriteBytes = root.TryGetProperty("blockWriteBytes", out var bwProp) ? bwProp.GetInt64() : 0;
+        var networkRxBytes = root.TryGetProperty("networkRxBytes", out var rxProp) ? rxProp.GetInt64() : 0;
+        var networkTxBytes = root.TryGetProperty("networkTxBytes", out var txProp) ? txProp.GetInt64() : 0;
+        var processCount = root.TryGetProperty("processCount", out var procProp) ? procProp.GetInt32() : 0;
+        var threadCount = root.TryGetProperty("threadCount", out var pidsProp) ? pidsProp.GetInt32() : 0;
+        var hasProcessId = root.TryGetProperty("processId", out var pidProp)
+            && pidProp.ValueKind == System.Text.Json.JsonValueKind.Number
+            && pidProp.TryGetInt32(out var pidVal)
+            && pidVal > 0;
+
+        string? statusString = null;
+        if (root.TryGetProperty("status", out var statusProp))
+        {
+            statusString = statusProp.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.String => statusProp.GetString(),
+                System.Text.Json.JsonValueKind.Number when statusProp.TryGetInt32(out var code) => code switch
+                {
+                    0 => "Stopped",
+                    1 => "Starting",
+                    2 => "Running",
+                    3 => "Stopping",
+                    4 => "Crashed",
+                    _ => "Stopped"
+                },
+                _ => null
+            };
+        }
+
+        bool isRunning;
+        if (root.TryGetProperty("isRunning", out var isRunningProp) && isRunningProp.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+        {
+            isRunning = isRunningProp.GetBoolean();
+        }
+        else if (!string.IsNullOrWhiteSpace(statusString))
+        {
+            isRunning = string.Equals(statusString, "Running", StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            // Backwards compatibility for older Windows Agent versions without status/isRunning fields.
+            isRunning = hasProcessId || processCount > 0;
+        }
+
+        if (!isRunning)
+        {
+            return new ServerResourceUsage
+            {
+                ServerId = serverId,
+                ServiceId = serverId,
+                Timestamp = timestamp,
+                DesiredReplicas = 0,
+                RunningReplicas = 0,
+                TaskCount = 0,
+                LatestTaskState = statusString ?? "Stopped",
+                RealTimeStats = null
+            };
+        }
+
+        var pids = (ulong)Math.Max(0, processCount > 0 ? processCount : threadCount);
+
+        return new ServerResourceUsage
+        {
+            ServerId = serverId,
+            ServiceId = serverId,
+            Timestamp = timestamp,
+            DesiredReplicas = 1,
+            RunningReplicas = 1,
+            TaskCount = Math.Max(1, processCount),
+            LatestTaskState = "Running",
+            RealTimeStats = new ContainerStats
+            {
+                ContainerId = serverId,
+                Timestamp = timestamp,
+                CpuUsagePercent = cpuPercent,
+                MemoryUsageBytes = (ulong)Math.Max(0, memBytes),
+                BlockReadBytes = Math.Max(0, blockReadBytes),
+                BlockWriteBytes = Math.Max(0, blockWriteBytes),
+                NetworkRxBytes = Math.Max(0, networkRxBytes),
+                NetworkTxBytes = Math.Max(0, networkTxBytes),
+                Pids = pids
+            }
+        };
     }
 }

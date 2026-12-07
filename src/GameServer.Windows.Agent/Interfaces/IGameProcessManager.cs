@@ -4,6 +4,7 @@ namespace GameServer.Windows.Agent.Interfaces;
 
 public interface IGameProcessManager
 {
+    event Action<string, ServerProcessStatus>? ServerStateChanged;
     Task<GameServerProcessInfo> StartServerAsync(StartServerRequest request, CancellationToken cancellationToken = default);
     Task<GameServerProcessInfo> StopServerAsync(string serverId, StopServerRequest? request = null, CancellationToken cancellationToken = default);
     Task<GameServerProcessInfo> RestartServerAsync(string serverId, CancellationToken cancellationToken = default);

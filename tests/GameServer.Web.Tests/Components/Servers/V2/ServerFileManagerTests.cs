@@ -121,4 +121,68 @@ public class ServerFileManagerTests : BunitContext
             _filesApiMock.Verify(api => api.ListFilesAsync("srv-1", "/data", "plugins", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
         });
     }
+
+    [Fact]
+    public async Task ServerFileManager_ChunkedDropBatch_CreatesDirectoriesAcrossMultipleChunks()
+    {
+        var volumes = new List<GameServerResolvedVolume>
+        {
+            new() { ContainerPath = "/data", Usage = "Game Data", VolumeName = "vol-data" }
+        };
+
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList { Items = [], TotalCount = 0, Page = 1, PageSize = 250 });
+
+        var cut = Render<ServerFileManager>(parameters => parameters
+            .Add(p => p.ServerId, "srv-1")
+            .Add(p => p.Volumes, volumes));
+
+        await cut.InvokeAsync(async () =>
+        {
+            await cut.Instance.OnDropBatchStart(3);
+            await cut.Instance.OnDropBatchChunk(
+            [
+                new ServerFileManager.DroppedItem { Name = "BepInEx", RelativePath = "BepInEx", IsDirectory = true },
+                new ServerFileManager.DroppedItem { Name = "plugins", RelativePath = "BepInEx/plugins", IsDirectory = true }
+            ]);
+            await cut.Instance.OnDropBatchChunk(
+            [
+                new ServerFileManager.DroppedItem { Name = "config", RelativePath = "BepInEx/config", IsDirectory = true }
+            ]);
+            await cut.Instance.OnDropBatchComplete();
+        });
+
+        _filesApiMock.Verify(api => api.CreateDirectoryAsync("srv-1", "/data", "BepInEx", It.IsAny<CancellationToken>()), Times.Once);
+        _filesApiMock.Verify(api => api.CreateDirectoryAsync("srv-1", "/data", "BepInEx/plugins", It.IsAny<CancellationToken>()), Times.Once);
+        _filesApiMock.Verify(api => api.CreateDirectoryAsync("srv-1", "/data", "BepInEx/config", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ServerFileManager_DropBatchCancel_DiscardsPendingChunks()
+    {
+        var volumes = new List<GameServerResolvedVolume>
+        {
+            new() { ContainerPath = "/data", Usage = "Game Data", VolumeName = "vol-data" }
+        };
+
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList { Items = [], TotalCount = 0, Page = 1, PageSize = 250 });
+
+        var cut = Render<ServerFileManager>(parameters => parameters
+            .Add(p => p.ServerId, "srv-1")
+            .Add(p => p.Volumes, volumes));
+
+        await cut.InvokeAsync(async () =>
+        {
+            await cut.Instance.OnDropBatchStart(1);
+            await cut.Instance.OnDropBatchChunk(
+            [
+                new ServerFileManager.DroppedItem { Name = "aborted", RelativePath = "aborted", IsDirectory = true }
+            ]);
+            await cut.Instance.OnDropBatchCancel();
+            await cut.Instance.OnDropBatchComplete();
+        });
+
+        _filesApiMock.Verify(api => api.CreateDirectoryAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 }

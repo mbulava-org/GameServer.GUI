@@ -29,7 +29,8 @@ public sealed class GameServerDeploymentService(
     IWindowsAgentOperations? windowsAgentOperations = null,
     INodeAgentDiscovery? nodeAgentDiscovery = null,
     ITraefikWindowsNlbService? traefikWindowsNlbService = null,
-    ISwarmPortAvailabilityService? swarmPortAvailabilityService = null)
+    ISwarmPortAvailabilityService? swarmPortAvailabilityService = null,
+    IGameServerReadinessWatcherService? readinessWatcher = null)
 {
     /// <summary>
     /// Creates the Swarm service for a V2 GameServer and marks the server as deployed.
@@ -246,8 +247,22 @@ public sealed class GameServerDeploymentService(
                 await traefikWindowsNlbService.RemoveRouteAsync(serverId, cancellationToken).ConfigureAwait(false);
             }
 
+            readinessWatcher?.ResetReadiness(serverId);
+
             server = server with { Status = "Stopped" };
             await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);
+            if (resourceCollector is not null)
+            {
+                try
+                {
+                    await resourceCollector.TriggerImmediateCollectionAsync(serverId, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Immediate post-stop resource refresh failed for Windows server {ServerId}", serverId);
+                }
+            }
+
             logger.LogInformation("Stopped Windows V2 GameServer {ServerId}", serverId);
             return;
         }
@@ -270,6 +285,8 @@ public sealed class GameServerDeploymentService(
             };
             await serviceOperations.UpdateServiceAsync(server.ServiceName, updateParams, cancellationToken).ConfigureAwait(false);
         }
+
+        readinessWatcher?.ResetReadiness(serverId);
 
         server = server with { Status = "Stopped" };
         await gameServerRepository.UpdateAsync(server).ConfigureAwait(false);

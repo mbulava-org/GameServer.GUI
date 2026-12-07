@@ -80,13 +80,23 @@ public sealed class GameServerQueryService(
 
     private string ResolveEffectiveStatus(string serverId, string fallbackStatus)
     {
+        var cached = resourceCollector?.GetCachedUsage(serverId);
+        if (cached != null && string.Equals(cached.ServiceStatus, "Stopped", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Stopped";
+        }
+
+        if (string.Equals(fallbackStatus, "Stopped", StringComparison.OrdinalIgnoreCase)
+            && (cached == null || string.IsNullOrWhiteSpace(cached.ServiceStatus)))
+        {
+            return "Stopped";
+        }
+
         if (readinessWatcher?.IsServerReady(serverId) == true)
         {
             return "Available";
         }
 
-        if (resourceCollector == null) return fallbackStatus;
-        var cached = resourceCollector.GetCachedUsage(serverId);
         if (cached == null || string.IsNullOrWhiteSpace(cached.ServiceStatus))
         {
             return fallbackStatus;

@@ -25,6 +25,19 @@ public class MainLayoutRegressionTests
     }
 
     [Fact]
+    public void AddonFitMinJs_HasBalancedParenthesesAndBraces()
+    {
+        var jsPath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "GameServer.Web", "wwwroot", "js", "addon-fit.min.js"));
+
+        Assert.True(File.Exists(jsPath), $"Expected addon-fit.min.js at {jsPath}");
+
+        var content = File.ReadAllText(jsPath);
+        Assert.Equal(content.Count(c => c == '('), content.Count(c => c == ')'));
+        Assert.Equal(content.Count(c => c == '{'), content.Count(c => c == '}'));
+    }
+
+    [Fact]
     public async Task GameServerV2ApiService_AttachesBearerTokenFromScopedJwtAuthProvider()
     {
         var jsRuntime = new Mock<IJSRuntime>();

@@ -17,6 +17,20 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
     private readonly ConcurrentDictionary<string, ProcessLogRingBuffer> _logBuffers = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
+    public event Action<string, ServerProcessStatus>? ServerStateChanged;
+
+    private void NotifyStateChanged(string serverId, ServerProcessStatus status)
+    {
+        try
+        {
+            ServerStateChanged?.Invoke(serverId, status);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Error in ServerStateChanged subscriber for server '{ServerId}'", serverId);
+        }
+    }
+
     public GameProcessManager(
         ILogger<GameProcessManager> logger,
         IOptions<WindowsAgentOptions> options)
@@ -177,6 +191,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
 
             context.Status = ServerProcessStatus.Running;
             _logger.LogInformation("Server '{ServerId}' started successfully with PID {ProcessId}", request.ServerId, process.Id);
+            NotifyStateChanged(request.ServerId, ServerProcessStatus.Running);
 
             return context.ToProcessInfo();
         }
@@ -198,13 +213,18 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
         await context.Lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            context.ManualStopRequested = true;
+
             if (context.Process is null || context.Process.HasExited)
             {
+                // Still dispose the Job Object in case a launcher process exited while child processes remain alive.
+                context.JobObject?.Dispose();
+                context.JobObject = null;
                 context.Status = ServerProcessStatus.Stopped;
+                NotifyStateChanged(serverId, ServerProcessStatus.Stopped);
                 return context.ToProcessInfo();
             }
 
-            context.ManualStopRequested = true;
             context.Status = ServerProcessStatus.Stopping;
 
             var process = context.Process;
@@ -263,6 +283,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             context.Status = ServerProcessStatus.Stopped;
 
             _logger.LogInformation("Server '{ServerId}' has been stopped", serverId);
+            NotifyStateChanged(serverId, ServerProcessStatus.Stopped);
             return context.ToProcessInfo();
         }
         finally
@@ -431,11 +452,13 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             {
                 context.Status = ServerProcessStatus.Stopped;
                 context.RestartCount = 0;
+                NotifyStateChanged(context.ServerId, ServerProcessStatus.Stopped);
                 return;
             }
 
             // Unexpected exit (crash)
             context.Status = ServerProcessStatus.Crashed;
+            NotifyStateChanged(context.ServerId, ServerProcessStatus.Crashed);
             _logger.LogWarning("Server '{ServerId}' crashed with exit code {ExitCode}", context.ServerId, exitCode);
 
             if (_options.ProcessSupervision.EnableCrashRestart && context.Instance.AutoRestart)
@@ -532,8 +555,15 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             {
                 ServerId = ServerId,
                 ProcessId = Process is { HasExited: false } ? Process.Id : null,
+                Status = Status,
+                IsRunning = false,
                 Timestamp = now
             };
+
+            if (Status is ServerProcessStatus.Stopped or ServerProcessStatus.Crashed)
+            {
+                return snapshot;
+            }
 
             // Aggregate CPU, RAM, Disk I/O, and Network I/O strictly across the processes in this
             // game server's Job Object (root process + any child processes it spawned), never the host.
@@ -616,6 +646,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             snapshot.NetworkTxBytes = txBytes;
             snapshot.ProcessCount = accounting is { ActiveProcesses: > 0 } ? accounting.ActiveProcesses : activeProcesses;
             snapshot.ThreadCount = totalThreads;
+            snapshot.IsRunning = Status == ServerProcessStatus.Running && (snapshot.ProcessCount > 0 || Process is { HasExited: false });
 
             return snapshot;
         }

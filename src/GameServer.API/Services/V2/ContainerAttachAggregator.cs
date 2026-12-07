@@ -405,6 +405,11 @@ public sealed class ContainerAttachAggregator : IContainerAttachAggregator, IAsy
             {
                 // Expected shutdown.
             }
+            catch (Exception ex) when (ex is WebSocketException or IOException)
+            {
+                _logger.LogWarning("Attach stream disconnected for container {ContainerId}: {Message}", _containerId, ex.Message);
+                BroadcastError("Agent connection lost");
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Attach producer failed for container {ContainerId}", _containerId);

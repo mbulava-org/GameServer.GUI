@@ -507,6 +507,44 @@
         dotNetRef?.Dispose();
     }
 
+    private readonly List<DroppedItem> pendingDropBatch = [];
+
+    [JSInvokable]
+    public Task OnDropBatchStart(int totalCount)
+    {
+        pendingDropBatch.Clear();
+        if (totalCount > 0)
+        {
+            pendingDropBatch.EnsureCapacity(totalCount);
+        }
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnDropBatchChunk(List<DroppedItem>? chunk)
+    {
+        if (chunk is { Count: > 0 })
+        {
+            pendingDropBatch.AddRange(chunk);
+        }
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public async Task OnDropBatchComplete()
+    {
+        var items = pendingDropBatch.ToList();
+        pendingDropBatch.Clear();
+        await OnFilesDropped(items);
+    }
+
+    [JSInvokable]
+    public Task OnDropBatchCancel()
+    {
+        pendingDropBatch.Clear();
+        return Task.CompletedTask;
+    }
+
     [JSInvokable]
     public async Task OnFilesDropped(List<DroppedItem> items)
     {

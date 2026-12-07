@@ -179,7 +179,7 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             NodeId = _nodeId,
             NodeName = _nodeName,
             InternalUrl = _agentUrl,
-            Capabilities = _options.Capabilities,
+            Capabilities = _options.Capabilities?.Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [],
             RegisteredAt = DateTime.UtcNow,
             IsManagerNode = false,
             HostType = "windows",
@@ -192,47 +192,70 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
             _nodeName, _nodeId);
     }
 
+    private async Task SendHeartbeatOnceAsync(CancellationToken cancellationToken)
+    {
+        if (_registrationClient?.IsConnected != true)
+        {
+            return;
+        }
+
+        var allServers = _processManager.GetAllServers().ToList();
+        var runningServers = allServers
+            .Where(s => s.Status == Models.ServerProcessStatus.Running)
+            .Select(s => s.ServerId)
+            .ToList();
+
+        WindowsSystemMetricsResponse? systemMetrics = null;
+        if (_resourceMonitor is not null)
+        {
+            try
+            {
+                var hostSnapshot = _resourceMonitor.GetHostSnapshot();
+                systemMetrics = SystemController.MapToMetricsResponse(hostSnapshot, runningServers.Count, allServers.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Failed to collect Windows host metrics for heartbeat.");
+            }
+        }
+
+        var heartbeat = new AgentHeartbeatPayload
+        {
+            NodeId = _nodeId,
+            ContainerIds = runningServers, // Reuses containerIds property for compatibility with existing hub
+            Health = "healthy",
+            Timestamp = DateTime.UtcNow,
+            SystemMetrics = systemMetrics
+        };
+
+        await _registrationClient.SendHeartbeatAsync(heartbeat, cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task HeartbeatLoopAsync(CancellationToken stoppingToken)
     {
+        void OnServerStateChanged(string serverId, Models.ServerProcessStatus status)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await SendHeartbeatOnceAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Failed to send immediate heartbeat after server {ServerId} transitioned to {Status}", serverId, status);
+                }
+            }, stoppingToken);
+        }
+
+        _processManager.ServerStateChanged += OnServerStateChanged;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(_options.HeartbeatIntervalSeconds));
 
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
-                if (_registrationClient?.IsConnected == true)
-                {
-                    var allServers = _processManager.GetAllServers().ToList();
-                    var runningServers = allServers
-                        .Where(s => s.Status == Models.ServerProcessStatus.Running)
-                        .Select(s => s.ServerId)
-                        .ToList();
-
-                    WindowsSystemMetricsResponse? systemMetrics = null;
-                    if (_resourceMonitor is not null)
-                    {
-                        try
-                        {
-                            var hostSnapshot = _resourceMonitor.GetHostSnapshot();
-                            systemMetrics = SystemController.MapToMetricsResponse(hostSnapshot, runningServers.Count, allServers.Count);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogDebug(ex, "Failed to collect Windows host metrics for heartbeat.");
-                        }
-                    }
-
-                    var heartbeat = new AgentHeartbeatPayload
-                    {
-                        NodeId = _nodeId,
-                        ContainerIds = runningServers, // Reuses containerIds property for compatibility with existing hub
-                        Health = "healthy",
-                        Timestamp = DateTime.UtcNow,
-                        SystemMetrics = systemMetrics
-                    };
-
-                    await _registrationClient.SendHeartbeatAsync(heartbeat, stoppingToken).ConfigureAwait(false);
-                }
+                await SendHeartbeatOnceAsync(stoppingToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -242,6 +265,10 @@ public class AgentRegistrationService : BackgroundService, ISwarmPortChecker
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error in Windows Agent heartbeat loop");
+        }
+        finally
+        {
+            _processManager.ServerStateChanged -= OnServerStateChanged;
         }
     }
 

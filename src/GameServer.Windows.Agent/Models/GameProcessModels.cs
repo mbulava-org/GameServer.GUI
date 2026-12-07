@@ -84,6 +84,8 @@ public class ProcessStatsSnapshot
 {
     public string ServerId { get; set; } = string.Empty;
     public int? ProcessId { get; set; }
+    public ServerProcessStatus Status { get; set; } = ServerProcessStatus.Stopped;
+    public bool IsRunning { get; set; }
     public double CpuPercent { get; set; }
     public long MemoryWorkingSetBytes { get; set; }
     public long MemoryPrivateBytes { get; set; }

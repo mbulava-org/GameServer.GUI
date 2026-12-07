@@ -158,6 +158,15 @@ namespace GameServer.API.Hubs
                     _logger.LogInformation("Resolved container {ContainerId} for server {ServerId} via resource monitor", containerId, serverId);
                     return containerId;
                 }
+
+                if (string.Equals(snapshot?.ServiceStatus, "Stopped", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return null;
             }
             catch (Exception ex)
             {
@@ -200,6 +209,10 @@ namespace GameServer.API.Hubs
                             }
                         }
                     }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return null;
                 }
                 catch (Exception ex)
                 {
