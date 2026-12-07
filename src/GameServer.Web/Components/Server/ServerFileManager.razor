@@ -355,7 +355,7 @@
     private int completedUploadCount;
     private int failedUploadCount;
     private const int MaxVisibleUploadItems = 15;
-    private const int MaxConcurrentUploads = 4;
+    private const int MaxConcurrentUploads = 12;
 
     private bool HasUploadActivity => isPreparingUpload || totalUploadCount > 0 || activeUploads.Count > 0;
     private bool IsUploadRunning => isPreparingUpload || activeUploads.Any(u => !u.IsComplete && u.Error is null);

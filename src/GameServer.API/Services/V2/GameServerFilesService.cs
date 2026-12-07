@@ -1428,6 +1428,8 @@ public sealed class GameServerFilesService(
         return $"{pathPart}?{query}";
     }
 
+    private static readonly TimeSpan WindowsResolutionCacheTtl = TimeSpan.FromSeconds(15);
+
     private async Task<WindowsVolumeTarget> ResolveWindowsVolumeTargetAsync(
         string serverId,
         string volumeContainerPath,
@@ -1439,6 +1441,15 @@ public sealed class GameServerFilesService(
             ? string.Empty
             : subPath.Replace('\\', '/').Trim().TrimStart('/');
 
+        var volCacheKey = $"v2:files:winvol:{serverId}:{normalizedTarget}";
+        if (memoryCache is not null &&
+            memoryCache.TryGetValue<(string? RootPath, bool IsMappedVolume)>(volCacheKey, out var cachedVol))
+        {
+            return cachedVol.IsMappedVolume
+                ? new WindowsVolumeTarget(cachedVol.RootPath, cleanSub, IsMappedVolume: true)
+                : new WindowsVolumeTarget(null, CombineWindowsSubPath(volumeContainerPath, subPath), IsMappedVolume: false);
+        }
+
         var server = await gameServerRepository.GetByServerIdAsync(serverId).ConfigureAwait(false);
         if (server is not null)
         {
@@ -1449,6 +1460,7 @@ public sealed class GameServerFilesService(
             if (matchingPersisted is not null)
             {
                 var hostPath = WindowsServerVolumeResolver.ExtractHostPath(matchingPersisted);
+                memoryCache?.Set(volCacheKey, (hostPath, true), WindowsResolutionCacheTtl);
                 return new WindowsVolumeTarget(hostPath, cleanSub, IsMappedVolume: true);
             }
 
@@ -1470,20 +1482,31 @@ public sealed class GameServerFilesService(
                     if (matchingDerived is not null)
                     {
                         var hostPath = WindowsServerVolumeResolver.ExtractHostPath(matchingDerived);
+                        memoryCache?.Set(volCacheKey, (hostPath, true), WindowsResolutionCacheTtl);
                         return new WindowsVolumeTarget(hostPath, cleanSub, IsMappedVolume: true);
                     }
                 }
             }
         }
 
+        memoryCache?.Set(volCacheKey, ((string?)null, false), WindowsResolutionCacheTtl);
         return new WindowsVolumeTarget(null, CombineWindowsSubPath(volumeContainerPath, subPath), IsMappedVolume: false);
     }
 
     private async Task<NodeAgentEndpoint?> TryResolveWindowsAgentAsync(string serverId, CancellationToken cancellationToken)
     {
+        var agentCacheKey = $"v2:files:winagent:{serverId}";
+        if (memoryCache is not null &&
+            memoryCache.TryGetValue<NodeAgentEndpoint>(agentCacheKey, out var cachedAgent) &&
+            cachedAgent is not null)
+        {
+            return cachedAgent;
+        }
+
         var directAgent = await nodeAgentDiscovery.GetAgentForServerAsync(serverId).ConfigureAwait(false);
         if (directAgent is not null && string.Equals(directAgent.HostType, "windows", StringComparison.OrdinalIgnoreCase))
         {
+            memoryCache?.Set(agentCacheKey, directAgent, WindowsResolutionCacheTtl);
             return directAgent;
         }
 
@@ -1498,8 +1521,13 @@ public sealed class GameServerFilesService(
                 if (match is not null && string.Equals(match.Type, "windows", StringComparison.OrdinalIgnoreCase))
                 {
                     var allAgents = await nodeAgentDiscovery.DiscoverAgentsAsync().ConfigureAwait(false);
-                    return allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
+                    var winAgent = allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
                         ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+                    if (winAgent is not null)
+                    {
+                        memoryCache?.Set(agentCacheKey, winAgent, WindowsResolutionCacheTtl);
+                    }
+                    return winAgent;
                 }
             }
         }
