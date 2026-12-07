@@ -94,6 +94,25 @@ public class FileManagerServiceTests : IDisposable
         Assert.Equal("save-data-12345", restoredContent);
     }
 
+    [Fact]
+    public async Task WriteTextFileAsync_ConcurrentWritesToSamePath_SucceedAndLeaveNoTempFiles()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var targetDir = Path.Combine(_tempDirectory, "concurrent");
+        var targetFile = Path.Combine(targetDir, "server properties.txt");
+
+        var tasks = Enumerable.Range(0, 12)
+            .Select(i => _fileManager.WriteTextFileAsync(targetFile, $"server_port={27000 + i}", cancellationToken))
+            .ToArray();
+
+        await Task.WhenAll(tasks);
+
+        Assert.True(File.Exists(targetFile));
+        var content = await File.ReadAllTextAsync(targetFile, cancellationToken);
+        Assert.StartsWith("server_port=270", content);
+        Assert.Empty(Directory.GetFiles(targetDir, "*.tmp"));
+    }
+
     public void Dispose()
     {
         try

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using GameServer.Windows.Agent.Configurations;
 using GameServer.Windows.Agent.Interfaces;
@@ -9,6 +10,7 @@ public sealed class FileManagerService : IFileManagerService
 {
     private readonly ILogger<FileManagerService> _logger;
     private readonly StorageOptions _options;
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _fileWriteLocks = new(StringComparer.OrdinalIgnoreCase);
 
     public FileManagerService(
         ILogger<FileManagerService> logger,
@@ -74,31 +76,41 @@ public sealed class FileManagerService : IFileManagerService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
 
-        var dir = Path.GetDirectoryName(filePath);
+        var fullPath = Path.GetFullPath(filePath);
+        var dir = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrWhiteSpace(dir))
         {
             Directory.CreateDirectory(dir);
         }
 
-        var tempFilePath = Path.Combine(dir ?? Path.GetTempPath(), $".{Path.GetFileName(filePath)}.{Guid.NewGuid():N}.tmp");
+        var pathLock = _fileWriteLocks.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
+        await pathLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await File.WriteAllTextAsync(tempFilePath, content, cancellationToken).ConfigureAwait(false);
-            File.Move(tempFilePath, filePath, overwrite: true);
+            var tempFilePath = Path.Combine(dir ?? Path.GetTempPath(), $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await File.WriteAllTextAsync(tempFilePath, content, cancellationToken).ConfigureAwait(false);
+                File.Move(tempFilePath, fullPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tempFilePath))
+                {
+                    try
+                    {
+                        File.Delete(tempFilePath);
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup
+                    }
+                }
+            }
         }
         finally
         {
-            if (File.Exists(tempFilePath))
-            {
-                try
-                {
-                    File.Delete(tempFilePath);
-                }
-                catch
-                {
-                    // Best-effort cleanup
-                }
-            }
+            pathLock.Release();
         }
     }
 

@@ -393,17 +393,7 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
             return null;
         }
 
-        var info = context.ToProcessInfo();
-        return new ProcessStatsSnapshot
-        {
-            ServerId = serverId,
-            ProcessId = info.ProcessId,
-            CpuPercent = info.CpuPercent,
-            MemoryWorkingSetBytes = info.MemoryWorkingSetBytes,
-            MemoryPrivateBytes = info.MemoryPrivateBytes,
-            ThreadCount = context.Process is { HasExited: false } ? context.Process.Threads.Count : 0,
-            Timestamp = DateTime.UtcNow
-        };
+        return context.SampleProcessTreeStats();
     }
 
     public async IAsyncEnumerable<ProcessStatsSnapshot> StreamStatsAsync(
@@ -535,9 +525,105 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
         public DateTime? LastCpuSampleTime { get; set; }
         public TimeSpan LastTotalProcessorTime { get; set; }
 
+        public ProcessStatsSnapshot SampleProcessTreeStats()
+        {
+            var now = DateTime.UtcNow;
+            var snapshot = new ProcessStatsSnapshot
+            {
+                ServerId = ServerId,
+                ProcessId = Process is { HasExited: false } ? Process.Id : null,
+                Timestamp = now
+            };
+
+            // Aggregate CPU, RAM, Disk I/O, and Network I/O strictly across the processes in this
+            // game server's Job Object (root process + any child processes it spawned), never the host.
+            var accounting = JobObject?.QueryAccountingInfo();
+            var jobPids = JobObject?.GetProcessIds() ?? [];
+
+            var targetPids = new HashSet<int>(jobPids);
+            if (Process is { HasExited: false })
+            {
+                targetPids.Add(Process.Id);
+            }
+
+            if (targetPids.Count == 0 && accounting is null)
+            {
+                return snapshot;
+            }
+
+            long totalWorkingSet = 0;
+            long totalPrivateBytes = 0;
+            var totalThreads = 0;
+            var activeProcesses = 0;
+            var fallbackCpuTime = TimeSpan.Zero;
+            long fallbackReadBytes = 0;
+            long fallbackWriteBytes = 0;
+
+            foreach (var pid in targetPids)
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    if (proc.HasExited)
+                    {
+                        continue;
+                    }
+
+                    activeProcesses++;
+                    totalWorkingSet += proc.WorkingSet64;
+                    totalPrivateBytes += proc.PrivateMemorySize64;
+                    totalThreads += proc.Threads.Count;
+
+                    if (accounting is null)
+                    {
+                        fallbackCpuTime += proc.TotalProcessorTime;
+                        if (WindowsProcessHelper.TryGetProcessIoCounters(proc.Handle, out var r, out var w, out _))
+                        {
+                            fallbackReadBytes += r;
+                            fallbackWriteBytes += w;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Process may have exited between enumeration and inspection
+                }
+            }
+
+            var totalProcTime = accounting?.TotalProcessorTime ?? fallbackCpuTime;
+            if (LastCpuSampleTime.HasValue)
+            {
+                var timeDelta = (now - LastCpuSampleTime.Value).TotalMilliseconds;
+                var procDelta = (totalProcTime - LastTotalProcessorTime).TotalMilliseconds;
+                if (timeDelta > 0 && procDelta >= 0)
+                {
+                    snapshot.CpuPercent = Math.Round(
+                        Math.Clamp((procDelta / (timeDelta * Environment.ProcessorCount)) * 100.0, 0.0, 100.0),
+                        1);
+                }
+            }
+
+            LastCpuSampleTime = now;
+            LastTotalProcessorTime = totalProcTime;
+
+            var (rxBytes, txBytes) = WindowsProcessHelper.GetProcessTreeNetworkIoBytes(targetPids);
+
+            snapshot.MemoryWorkingSetBytes = totalWorkingSet;
+            snapshot.MemoryPrivateBytes = totalPrivateBytes;
+            snapshot.BlockReadBytes = accounting?.ReadTransferBytes ?? fallbackReadBytes;
+            snapshot.BlockWriteBytes = accounting?.WriteTransferBytes ?? fallbackWriteBytes;
+            snapshot.NetworkRxBytes = rxBytes;
+            snapshot.NetworkTxBytes = txBytes;
+            snapshot.ProcessCount = accounting is { ActiveProcesses: > 0 } ? accounting.ActiveProcesses : activeProcesses;
+            snapshot.ThreadCount = totalThreads;
+
+            return snapshot;
+        }
+
         public GameServerProcessInfo ToProcessInfo()
         {
-            var info = new GameServerProcessInfo
+            var stats = SampleProcessTreeStats();
+            return new GameServerProcessInfo
             {
                 ServerId = ServerId,
                 Name = Instance.Name,
@@ -545,40 +631,11 @@ public sealed class GameProcessManager : IGameProcessManager, IDisposable
                 ProcessId = Process is { HasExited: false } ? Process.Id : null,
                 StartedAt = StartedAt,
                 ExitCode = Process is { HasExited: true } ? Process.ExitCode : null,
-                RestartCount = RestartCount
+                RestartCount = RestartCount,
+                MemoryWorkingSetBytes = stats.MemoryWorkingSetBytes,
+                MemoryPrivateBytes = stats.MemoryPrivateBytes,
+                CpuPercent = stats.CpuPercent
             };
-
-            if (Process is { HasExited: false })
-            {
-                try
-                {
-                    Process.Refresh();
-                    info.MemoryWorkingSetBytes = Process.WorkingSet64;
-                    info.MemoryPrivateBytes = Process.PrivateMemorySize64;
-
-                    var now = DateTime.UtcNow;
-                    var totalProcTime = Process.TotalProcessorTime;
-
-                    if (LastCpuSampleTime.HasValue)
-                    {
-                        var timeDelta = (now - LastCpuSampleTime.Value).TotalMilliseconds;
-                        var procDelta = (totalProcTime - LastTotalProcessorTime).TotalMilliseconds;
-                        if (timeDelta > 0)
-                        {
-                            info.CpuPercent = Math.Round((procDelta / (timeDelta * Environment.ProcessorCount)) * 100, 1);
-                        }
-                    }
-
-                    LastCpuSampleTime = now;
-                    LastTotalProcessorTime = totalProcTime;
-                }
-                catch
-                {
-                    // Process may exit during sampling
-                }
-            }
-
-            return info;
         }
     }
 }

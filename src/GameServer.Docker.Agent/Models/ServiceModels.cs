@@ -7,17 +7,18 @@ namespace GameServer.Docker.Agent.Models
     {
         public required string ServiceName { get; set; }
         public required string Image { get; set; }
-        public Dictionary<string, string> Labels { get; set; } = new();
-        public Dictionary<string, string> Env { get; set; } = new();
-        public List<PortMapping> Ports { get; set; } = new();
-        public List<MountConfig> Mounts { get; set; } = new();
+        public Dictionary<string, string>? Labels { get; set; } = new();
+        public Dictionary<string, string>? Env { get; set; } = new();
+        public List<PortMapping>? Ports { get; set; } = new();
+        public List<MountConfig>? Mounts { get; set; } = new();
         public ResourcesConfig? Resources { get; set; }
         public RestartPolicyConfig? RestartPolicy { get; set; }
         public PlacementConfig? Placement { get; set; }
-        public List<string> Networks { get; set; } = new();
+        public List<string>? Networks { get; set; } = new();
         public bool? TTY { get; set; }
         public List<string>? DnsNameservers { get; set; }
         public string? User { get; set; }
+        public List<string>? Command { get; set; }
         public List<string>? Args { get; set; }
     }
 
@@ -78,6 +79,7 @@ namespace GameServer.Docker.Agent.Models
         public bool? TTY { get; set; }
         public List<string>? DnsNameservers { get; set; }
         public string? User { get; set; }
+        public List<string>? Command { get; set; }
         public List<string>? Args { get; set; }
     }
 

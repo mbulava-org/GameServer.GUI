@@ -211,4 +211,43 @@ public class SteamCmdControllerTests
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
     }
+
+    [Fact]
+    public async Task InstallOrUpdateApp_WithProcessManagerAndServerId_ForwardsSteamCmdOutputToServerLogs()
+    {
+        var appendedLogs = new List<string>();
+        var processManagerMock = new Mock<IGameProcessManager>();
+        processManagerMock
+            .Setup(p => p.AppendServerLog("aska-01", It.IsAny<string>()))
+            .Callback<string, string>((_, line) => appendedLogs.Add(line));
+
+        var controller = new SteamCmdController(_steamCmdMock.Object, _loggerMock.Object, null, processManagerMock.Object);
+
+        var request = new SteamAppInstallRequest
+        {
+            AppId = 3246670,
+            ServerId = "aska-01",
+            InstallDirectory = Path.Combine(Path.GetTempPath(), "gameserver-win-test-aska")
+        };
+
+        _steamCmdMock
+            .Setup(s => s.InstallOrUpdateAppAsync(request, It.IsAny<IProgress<SteamCmdProgressEvent>>(), It.IsAny<CancellationToken>()))
+            .Callback<SteamAppInstallRequest, IProgress<SteamCmdProgressEvent>?, CancellationToken>((_, progress, _) =>
+            {
+                progress?.Report(new SteamCmdProgressEvent { AppId = 3246670, RawOutput = "Update state (0x61) downloading, progress: 42.00" });
+            })
+            .ReturnsAsync(new SteamCmdJobResult
+            {
+                Success = true,
+                AppId = 3246670,
+                Message = "SteamCMD operation completed successfully."
+            });
+
+        var result = await controller.InstallOrUpdateApp(request, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result.Result);
+        Assert.Contains(appendedLogs, l => l.Contains("Starting install/update for App 3246670"));
+        Assert.Contains(appendedLogs, l => l.Contains("downloading, progress: 42.00"));
+        Assert.Contains(appendedLogs, l => l.Contains("SteamCMD operation completed successfully."));
+    }
 }

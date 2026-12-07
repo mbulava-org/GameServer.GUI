@@ -87,6 +87,11 @@ public class ProcessStatsSnapshot
     public double CpuPercent { get; set; }
     public long MemoryWorkingSetBytes { get; set; }
     public long MemoryPrivateBytes { get; set; }
+    public long BlockReadBytes { get; set; }
+    public long BlockWriteBytes { get; set; }
+    public long NetworkRxBytes { get; set; }
+    public long NetworkTxBytes { get; set; }
+    public int ProcessCount { get; set; }
     public int ThreadCount { get; set; }
     public DateTime Timestamp { get; set; } = DateTime.UtcNow;
 }

@@ -150,6 +150,11 @@ public sealed record WindowsProcessStats
     public double CpuPercent { get; init; }
     public long MemoryWorkingSetBytes { get; init; }
     public long MemoryPrivateBytes { get; init; }
+    public long BlockReadBytes { get; init; }
+    public long BlockWriteBytes { get; init; }
+    public long NetworkRxBytes { get; init; }
+    public long NetworkTxBytes { get; init; }
+    public int ProcessCount { get; init; }
     public int ThreadCount { get; init; }
     public DateTime Timestamp { get; init; } = DateTime.UtcNow;
 }

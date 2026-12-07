@@ -285,7 +285,13 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 : DateTime.UtcNow;
             var cpuPercent = root.TryGetProperty("cpuPercent", out var cpuProp) ? cpuProp.GetDouble() : 0;
             var memBytes = root.TryGetProperty("memoryWorkingSetBytes", out var memProp) ? memProp.GetInt64() : 0;
-            var pids = root.TryGetProperty("threadCount", out var pidsProp) ? (ulong)pidsProp.GetInt32() : 1;
+            var blockReadBytes = root.TryGetProperty("blockReadBytes", out var brProp) ? brProp.GetInt64() : 0;
+            var blockWriteBytes = root.TryGetProperty("blockWriteBytes", out var bwProp) ? bwProp.GetInt64() : 0;
+            var networkRxBytes = root.TryGetProperty("networkRxBytes", out var rxProp) ? rxProp.GetInt64() : 0;
+            var networkTxBytes = root.TryGetProperty("networkTxBytes", out var txProp) ? txProp.GetInt64() : 0;
+            var processCount = root.TryGetProperty("processCount", out var procProp) ? procProp.GetInt32() : 0;
+            var threadCount = root.TryGetProperty("threadCount", out var pidsProp) ? pidsProp.GetInt32() : 0;
+            var pids = (ulong)Math.Max(0, processCount > 0 ? processCount : threadCount);
 
             return new ServerResourceUsage
             {
@@ -294,7 +300,7 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 Timestamp = timestamp,
                 DesiredReplicas = 1,
                 RunningReplicas = 1,
-                TaskCount = 1,
+                TaskCount = Math.Max(1, processCount),
                 LatestTaskState = "Running",
                 RealTimeStats = new ContainerStats
                 {
@@ -302,6 +308,10 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                     Timestamp = timestamp,
                     CpuUsagePercent = cpuPercent,
                     MemoryUsageBytes = (ulong)Math.Max(0, memBytes),
+                    BlockReadBytes = Math.Max(0, blockReadBytes),
+                    BlockWriteBytes = Math.Max(0, blockWriteBytes),
+                    NetworkRxBytes = Math.Max(0, networkRxBytes),
+                    NetworkTxBytes = Math.Max(0, networkTxBytes),
                     Pids = pids
                 }
             };

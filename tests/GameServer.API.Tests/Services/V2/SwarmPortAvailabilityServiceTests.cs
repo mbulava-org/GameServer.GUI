@@ -126,4 +126,75 @@ public class SwarmPortAvailabilityServiceTests
         Assert.True(Assert.Single(selfResults).IsAvailable);
         Assert.False(Assert.Single(otherResults).IsAvailable);
     }
+
+    [Fact]
+    public async Task CheckPortsAsync_ExcludesOwnWindowsProxyServicePorts_AndFlagsOtherServersProxyPorts()
+    {
+        var serviceOps = new Mock<IServiceOperations>();
+        serviceOps.Setup(s => s.ListServicesAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new SwarmService
+                {
+                    ID = "svc-proxy-1",
+                    Spec = new ServiceSpec
+                    {
+                        Name = "winproxy-aska-01",
+                        Labels = new Dictionary<string, string>
+                        {
+                            [SwarmWindowsProxyNlbService.ProxyLabelKey] = "true",
+                            [SwarmWindowsProxyNlbService.ProxyServerIdLabelKey] = "aska-01"
+                        }
+                    },
+                    Endpoint = new Endpoint
+                    {
+                        Ports =
+                        [
+                            new PortConfig { PublishedPort = 7777, Protocol = "udp" }
+                        ]
+                    }
+                },
+                new SwarmService
+                {
+                    ID = "svc-proxy-2",
+                    Spec = new ServiceSpec
+                    {
+                        Name = "winproxy-aska-02",
+                        Labels = new Dictionary<string, string>
+                        {
+                            [SwarmWindowsProxyNlbService.ProxyLabelKey] = "true",
+                            [SwarmWindowsProxyNlbService.ProxyServerIdLabelKey] = "aska-02"
+                        }
+                    },
+                    Endpoint = new Endpoint
+                    {
+                        Ports =
+                        [
+                            new PortConfig { PublishedPort = 7778, Protocol = "udp" }
+                        ]
+                    }
+                }
+            ]);
+
+        var nlb = new Mock<ITraefikWindowsNlbService>();
+        nlb.Setup(n => n.GetActiveNlbPortKeys(It.IsAny<string?>()))
+            .Returns(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        var service = new SwarmPortAvailabilityService(
+            serviceOps.Object,
+            new PortAllocation { StartPort = 2000, EndPort = 40000 },
+            nlb.Object,
+            NullLogger<SwarmPortAvailabilityService>.Instance);
+
+        var results = await service.CheckPortsAsync(
+            [
+                new SwarmPortCheckRequest(7777, "udp"),
+                new SwarmPortCheckRequest(7778, "udp")
+            ],
+            excludeServerId: "aska-01");
+
+        Assert.True(results[0].IsAvailable);
+        Assert.False(results[0].IsInUseOnSwarm);
+        Assert.False(results[1].IsAvailable);
+        Assert.True(results[1].IsInUseOnSwarm);
+    }
 }

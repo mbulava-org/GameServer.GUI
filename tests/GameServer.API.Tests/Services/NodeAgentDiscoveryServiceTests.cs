@@ -112,4 +112,63 @@ public class NodeAgentDiscoveryServiceTests
         // Strict mock guarantees httpClientFactory.CreateClient was never called for /containers
         httpClientFactory.VerifyNoOtherCalls();
     }
+
+    [Fact]
+    public async Task GetContainerLogsAsync_WhenAgentIsWindows_CallsWindowsServerLogsEndpoint()
+    {
+        Uri? requestedUri = null;
+        var handler = new StubHandler(req =>
+        {
+            requestedUri = req.RequestUri;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"serverId":"srv-win","logs":["line 1","line 2"]}""", System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new Mock<ILogger<NodeAgentDiscoveryService>>();
+        var httpClientFactory = new Mock<IHttpClientFactory>();
+        httpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler));
+
+        var serviceProvider = new Mock<IServiceProvider>();
+        var agentRegistry = new Mock<IAgentRegistry>();
+        var udpAgentRegistry = new Mock<IUdpAgentRegistry>();
+
+        var winAgent = new NodeAgentEndpoint
+        {
+            NodeId = "win-1",
+            NodeName = "DEV-WIN-GAMES01",
+            HostType = "windows",
+            InternalUrl = "http://192.168.54.130:5180",
+            IsHealthy = true,
+            LastHeartbeat = DateTime.UtcNow
+        };
+
+        agentRegistry.Setup(r => r.GetAgentForContainer("srv-win")).Returns((NodeAgentEndpoint?)null);
+        udpAgentRegistry.Setup(r => r.GetAgentForContainer("srv-win")).Returns((NodeAgentEndpoint?)null);
+        agentRegistry.Setup(r => r.GetAllAgents()).Returns([winAgent]);
+        udpAgentRegistry.Setup(r => r.GetAllAgents()).Returns([]);
+        agentRegistry.Setup(r => r.GetAgentForServer("srv-win")).Returns(winAgent);
+
+        var service = new NodeAgentDiscoveryService(
+            logger.Object,
+            httpClientFactory.Object,
+            serviceProvider.Object,
+            new NodeAgentOptions(),
+            agentRegistry.Object,
+            udpAgentRegistry.Object);
+
+        var logs = await service.GetContainerLogsAsync("srv-win", tailLines: 50);
+
+        Assert.NotNull(requestedUri);
+        Assert.Equal("http://192.168.54.130:5180/api/servers/srv-win/logs?tail=50", requestedUri!.ToString());
+        Assert.NotNull(logs);
+        Assert.Equal(["line 1", "line 2"], logs);
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request));
+    }
 }

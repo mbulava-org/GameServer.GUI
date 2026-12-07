@@ -181,4 +181,83 @@ public class ServicesControllerTests
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
+
+    [Fact]
+    public async Task CreateService_WithNullMountsAndCommand_SucceedsAndMapsCommandAndArgs()
+    {
+        var controller = CreateController();
+        ServiceCreateParameters? captured = null;
+
+        _mockSwarmOperations
+            .Setup(x => x.CreateServiceAsync(It.IsAny<ServiceCreateParameters>(), It.IsAny<CancellationToken>()))
+            .Callback<ServiceCreateParameters, CancellationToken>((p, _) => captured = p)
+            .ReturnsAsync(new ServiceCreateResponse { ID = "svc-proxy-1" });
+
+        var request = new CreateServiceRequest
+        {
+            ServiceName = "winproxy-srv-01",
+            Image = "nginx:alpine",
+            Mounts = null,
+            Labels = null,
+            Env = new Dictionary<string, string> { ["NGINX_CONF"] = "stream {}" },
+            Networks = null,
+            Ports = [new PortMapping { Protocol = "udp", TargetPort = 7777, PublishedPort = 7777, PublishMode = "ingress" }],
+            Command = ["/bin/sh", "-c", "exec nginx -g 'daemon off;'"],
+            Args = ["--test"]
+        };
+
+        var actionResult = await controller.CreateService(request);
+
+        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
+        var response = Assert.IsType<ServiceOperationResponse>(okResult.Value);
+        Assert.True(response.Success);
+        Assert.Equal("svc-proxy-1", response.ServiceId);
+        Assert.NotNull(captured);
+        var containerSpec = captured!.Service!.TaskTemplate!.ContainerSpec!;
+        Assert.Equal(["/bin/sh", "-c", "exec nginx -g 'daemon off;'"], containerSpec.Command);
+        Assert.Equal(["--test"], containerSpec.Args);
+        Assert.Empty(containerSpec.Mounts!);
+    }
+
+    [Fact]
+    public async Task UpdateService_WithCommand_MapsCommandToContainerSpec()
+    {
+        var controller = CreateController();
+        ServiceUpdateParameters? captured = null;
+
+        _mockSwarmOperations
+            .Setup(x => x.InspectServiceAsync("svc-proxy-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SwarmService
+            {
+                ID = "svc-proxy-1",
+                Version = new global::Docker.DotNet.Models.Version { Index = 5 },
+                Spec = new ServiceSpec
+                {
+                    Name = "winproxy-srv-01",
+                    TaskTemplate = new TaskSpec
+                    {
+                        ContainerSpec = new ContainerSpec { Image = "nginx:alpine" }
+                    }
+                }
+            });
+
+        _mockSwarmOperations
+            .Setup(x => x.UpdateServiceAsync("svc-proxy-1", It.IsAny<ServiceUpdateParameters>(), It.IsAny<CancellationToken>()))
+            .Callback<string, ServiceUpdateParameters, CancellationToken>((_, p, _) => captured = p)
+            .ReturnsAsync(new ServiceUpdateResponse());
+
+        var request = new UpdateServiceRequest
+        {
+            ServiceId = "svc-proxy-1",
+            Command = ["/bin/sh", "-c", "updated"]
+        };
+
+        var actionResult = await controller.UpdateService("svc-proxy-1", request);
+
+        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
+        var response = Assert.IsType<ServiceOperationResponse>(okResult.Value);
+        Assert.True(response.Success);
+        Assert.NotNull(captured);
+        Assert.Equal(["/bin/sh", "-c", "updated"], captured!.Service!.TaskTemplate!.ContainerSpec!.Command);
+    }
 }

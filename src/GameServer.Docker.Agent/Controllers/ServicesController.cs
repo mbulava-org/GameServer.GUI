@@ -47,14 +47,16 @@ namespace GameServer.Docker.Agent.Controllers
                             ContainerSpec = new ContainerSpec
                             {
                                 Image = request.Image,
-                                Labels = request.Labels,
-                                Env = request.Env.Select(kv => $"{kv.Key}={kv.Value}").ToList(),
-                                Mounts = request.Mounts.Select(MapMountConfig).ToList(),
+                                Labels = request.Labels ?? new Dictionary<string, string>(),
+                                Env = (request.Env ?? new Dictionary<string, string>()).Select(kv => $"{kv.Key}={kv.Value}").ToList(),
+                                Mounts = (request.Mounts ?? []).Select(MapMountConfig).ToList(),
                                 TTY = request.TTY ?? false,
                                 DNSConfig = request.DnsNameservers != null && request.DnsNameservers.Count > 0
                                     ? new DNSConfig { Nameservers = request.DnsNameservers }
                                     : null,
-                                User = request.User
+                                User = request.User,
+                                Command = request.Command,
+                                Args = request.Args
                             },
                             Resources = request.Resources != null ? new ResourceRequirements
                             {
@@ -74,9 +76,9 @@ namespace GameServer.Docker.Agent.Controllers
                             {
                                 Constraints = request.Placement.Constraints
                             } : null,
-                            Networks = request.Networks.Select(n => new NetworkAttachmentConfig { Target = n }).ToList()
+                            Networks = (request.Networks ?? []).Select(n => new NetworkAttachmentConfig { Target = n }).ToList()
                         },
-                        EndpointSpec = request.Ports.Any() ? new EndpointSpec
+                        EndpointSpec = request.Ports != null && request.Ports.Any() ? new EndpointSpec
                         {
                             Ports = request.Ports.Select(p => new PortConfig
                             {
@@ -86,7 +88,7 @@ namespace GameServer.Docker.Agent.Controllers
                                 PublishMode = p.PublishMode ?? "ingress"
                             }).ToList()
                         } : null,
-                        Labels = request.Labels
+                        Labels = request.Labels ?? new Dictionary<string, string>()
                     }
                 };
 
@@ -209,6 +211,11 @@ namespace GameServer.Docker.Agent.Controllers
                 if (request.User != null)
                 {
                     currentSpec.TaskTemplate.ContainerSpec.User = string.IsNullOrWhiteSpace(request.User) ? null : request.User;
+                }
+
+                if (request.Command != null)
+                {
+                    currentSpec.TaskTemplate.ContainerSpec.Command = request.Command;
                 }
 
                 if (request.Args != null)

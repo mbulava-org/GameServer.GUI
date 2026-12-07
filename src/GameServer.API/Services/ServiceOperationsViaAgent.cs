@@ -58,15 +58,17 @@ namespace GameServer.API.Services
                 Image = containerSpec?.Image,
                 Labels = parameters.Service.Labels ?? new Dictionary<string, string>(),
                 Env = ParseEnvironmentVariables(containerSpec?.Env),
-                Ports = ConvertPortConfigs(parameters.Service.EndpointSpec?.Ports),
-                Mounts = ConvertMounts(containerSpec?.Mounts),
+                Ports = ConvertPortConfigs(parameters.Service.EndpointSpec?.Ports) ?? new List<object>(),
+                Mounts = ConvertMounts(containerSpec?.Mounts) ?? new List<object>(),
                 Resources = ConvertResources(taskTemplate?.Resources),
                 RestartPolicy = ConvertRestartPolicy(taskTemplate?.RestartPolicy),
                 Placement = ConvertPlacement(taskTemplate?.Placement),
                 Networks = taskTemplate?.Networks?.Where(n => !string.IsNullOrWhiteSpace(n.Target)).Select(n => n.Target!).ToList() ?? new List<string>(),
                 TTY = containerSpec?.TTY ?? false,
                 DnsNameservers = containerSpec?.DNSConfig?.Nameservers?.ToList(),
-                User = containerSpec?.User
+                User = containerSpec?.User,
+                Command = containerSpec?.Command?.ToList(),
+                Args = containerSpec?.Args?.ToList()
             };
 
             var httpClient = _httpClientFactory.CreateClient();
@@ -133,6 +135,7 @@ namespace GameServer.API.Services
                 TTY = parameters.Service.TaskTemplate?.ContainerSpec?.TTY,
                 DnsNameservers = parameters.Service.TaskTemplate?.ContainerSpec?.DNSConfig?.Nameservers?.ToList(),
                 User = parameters.Service.TaskTemplate?.ContainerSpec?.User,
+                Command = parameters.Service.TaskTemplate?.ContainerSpec?.Command?.ToList(),
                 Args = parameters.Service.TaskTemplate?.ContainerSpec?.Args?.ToList()
             };
 
