@@ -4,6 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
 using GameServer.API.Interfaces;
+using GameServer.API.Models;
+using GameServer.API.Repositories.V2;
 
 namespace GameServer.API.Services.V2;
 
@@ -321,12 +323,27 @@ public sealed class ContainerAttachAggregator : IContainerAttachAggregator, IAsy
                 using var scope = _serviceProvider.CreateScope();
                 var discovery = scope.ServiceProvider.GetRequiredService<INodeAgentDiscovery>();
 
-                var agent = await discovery.GetAgentForContainerAsync(_containerId).ConfigureAwait(false)
-                    ?? await discovery.GetAgentForServerAsync(_containerId).ConfigureAwait(false);
+                // Check if this target is a Windows game server first so we resolve the Windows agent
+                // directly without probing Docker container endpoints (which never host Windows servers).
+                NodeAgentEndpoint? agent = null;
+                var isWindowsServer = await IsWindowsGameServerAsync(scope.ServiceProvider, _containerId).ConfigureAwait(false);
+                if (isWindowsServer)
+                {
+                    var allAgents = await discovery.DiscoverAgentsAsync().ConfigureAwait(false);
+                    agent = allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase) && a.IsHealthy)
+                        ?? allAgents.FirstOrDefault(a => string.Equals(a.HostType, "windows", StringComparison.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    agent = await discovery.GetAgentForContainerAsync(_containerId).ConfigureAwait(false)
+                        ?? await discovery.GetAgentForServerAsync(_containerId).ConfigureAwait(false);
+                }
+
                 if (agent is null)
                 {
-                    _logger.LogWarning("Cannot attach: no agent for container {ContainerId}", _containerId);
-                    BroadcastError("No agent available for container");
+                    _logger.LogWarning("Cannot attach: no agent for {TargetType} {ContainerId}",
+                        isWindowsServer ? "Windows server" : "container", _containerId);
+                    BroadcastError(isWindowsServer ? "No Windows agent currently connected" : "No agent available for container");
                     return;
                 }
 
@@ -405,7 +422,7 @@ public sealed class ContainerAttachAggregator : IContainerAttachAggregator, IAsy
             {
                 // Expected shutdown.
             }
-            catch (Exception ex) when (ex is WebSocketException or IOException)
+            catch (Exception ex) when (ex is WebSocketException or IOException or TimeoutException)
             {
                 _logger.LogWarning("Attach stream disconnected for container {ContainerId}: {Message}", _containerId, ex.Message);
                 BroadcastError("Agent connection lost");
@@ -429,6 +446,33 @@ public sealed class ContainerAttachAggregator : IContainerAttachAggregator, IAsy
                 {
                     subscriber.Channel.Writer.TryComplete();
                 }
+            }
+        }
+
+        private static async Task<bool> IsWindowsGameServerAsync(IServiceProvider scopedServices, string serverId)
+        {
+            var serverRepo = scopedServices.GetService<IGameServerRepository>();
+            var gameTypeRepo = scopedServices.GetService<IGameTypeRepository>();
+            if (serverRepo is null || gameTypeRepo is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var server = await serverRepo.GetByServerIdAsync(serverId).ConfigureAwait(false);
+                if (server is null)
+                {
+                    return false;
+                }
+
+                var gameTypes = await gameTypeRepo.GetAllAsync(includeInactive: true).ConfigureAwait(false);
+                var match = gameTypes?.FirstOrDefault(gt => gt.Revisions.Any(r => r.Id == server.GameTypeRevisionId));
+                return string.Equals(match?.Type, "windows", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
             }
         }
 

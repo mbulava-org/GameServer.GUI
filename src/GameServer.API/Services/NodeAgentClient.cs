@@ -64,6 +64,9 @@ namespace GameServer.API.Services
                     })
                     .Build();
 
+                connection.ServerTimeout = TimeSpan.FromSeconds(60);
+                connection.KeepAliveInterval = TimeSpan.FromSeconds(15);
+
                 // Handle connection closed
                 connection.Closed += async (error) =>
                 {

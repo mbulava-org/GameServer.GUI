@@ -284,7 +284,7 @@ public class WindowsServerLaunchPlannerTests
         await deploymentService.DeployAsync("aska-01");
 
         Assert.NotNull(appliedRoute);
-        Assert.Equal("http://192.168.1.150:5180", appliedRoute!.AgentHost);
+        Assert.Equal("192.168.1.150", appliedRoute!.AgentHost);
         Assert.Contains(appliedRoute.Ports, p => p.Protocol == "udp" && p.NlbPort == 7777 && p.TargetPort == 7777);
         Assert.Contains(appliedRoute.Ports, p => p.Protocol == "udp" && p.NlbPort == 27015 && p.TargetPort == 27015);
         Assert.Contains(appliedRoute.Ports, p => p.Protocol == "tcp" && p.NlbPort == 25575 && p.TargetPort == 25580);

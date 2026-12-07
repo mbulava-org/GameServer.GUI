@@ -33,7 +33,9 @@ public sealed class WindowsAgentOperations(
         ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
 
-        using var client = CreateClient(agentUrl);
+        var gracefulSeconds = request?.GracefulTimeoutSeconds ?? 30;
+        var httpTimeout = TimeSpan.FromSeconds(Math.Max(90, gracefulSeconds + 30));
+        using var client = CreateClient(agentUrl, httpTimeout);
         var response = await client.PostAsJsonAsync($"api/servers/{Uri.EscapeDataString(serverId)}/stop", request ?? new WindowsStopServerRequest(), cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
@@ -58,7 +60,7 @@ public sealed class WindowsAgentOperations(
         ArgumentException.ThrowIfNullOrWhiteSpace(agentUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(serverId);
 
-        using var client = CreateClient(agentUrl);
+        using var client = CreateClient(agentUrl, TimeSpan.FromSeconds(90));
         var response = await client.PostAsync($"api/servers/{Uri.EscapeDataString(serverId)}/restart", null, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
