@@ -185,4 +185,30 @@ public class ServerFileManagerTests : BunitContext
 
         _filesApiMock.Verify(api => api.CreateDirectoryAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task ServerFileManager_OnDropPreparing_ShowsSpinnerAndStatusUntilCancelled()
+    {
+        var volumes = new List<GameServerResolvedVolume>
+        {
+            new() { ContainerPath = "/data", Usage = "Game Data", VolumeName = "vol-data" }
+        };
+
+        _filesApiMock.Setup(api => api.ListFilesAsync("srv-1", "/data", "", It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedFileList { Items = [], TotalCount = 0, Page = 1, PageSize = 250 });
+
+        var cut = Render<ServerFileManager>(parameters => parameters
+            .Add(p => p.ServerId, "srv-1")
+            .Add(p => p.Volumes, volumes));
+
+        await cut.InvokeAsync(() => cut.Instance.OnDropPreparing("Scanning dropped files..."));
+
+        Assert.Contains("Scanning dropped files...", cut.Markup);
+        Assert.Contains("file-manager-upload-panel", cut.Markup);
+
+        await cut.InvokeAsync(() => cut.Instance.OnDropBatchCancel());
+
+        Assert.DoesNotContain("Scanning dropped files...", cut.Markup);
+        Assert.DoesNotContain("file-manager-upload-panel", cut.Markup);
+    }
 }

@@ -32,9 +32,9 @@ public class SwarmWindowsProxyNlbServiceTests
         Assert.Contains("stream {", config);
         Assert.Contains("listen 25575;", config);
         Assert.Contains("proxy_pass 192.168.54.130:25576;", config);
-        Assert.Contains("listen 7777 udp;", config);
+        Assert.Contains("listen 7777 udp reuseport;", config);
         Assert.Contains("proxy_pass 192.168.54.130:7777;", config);
-        Assert.Contains("listen 27017 udp;", config);
+        Assert.Contains("listen 27017 udp reuseport;", config);
         Assert.Contains("proxy_pass 192.168.54.130:27017;", config);
     }
 
@@ -113,5 +113,32 @@ public class SwarmWindowsProxyNlbServiceTests
 
         serviceOps.Verify(s => s.RemoveServiceAsync("proxy-id-1", It.IsAny<CancellationToken>()), Times.Once);
         Assert.Empty(nlb.GetServerNlbPortKeys("srv-aska-01"));
+    }
+
+    [Theory]
+    [InlineData("http://192.168.54.130:5180", "192.168.54.130")]
+    [InlineData("https://192.168.54.130:5180/", "192.168.54.130")]
+    [InlineData("192.168.54.130:5180", "192.168.54.130")]
+    [InlineData("192.168.54.130", "192.168.54.130")]
+    [InlineData("http://[fd00::10]:5180", "[fd00::10]")]
+    [InlineData("fd00::10", "[fd00::10]")]
+    public void BuildNginxStreamConfig_ExtractsBareHostFromAgentUrl(string rawAgentHost, string expectedNginxHost)
+    {
+        var service = new SwarmWindowsProxyNlbService(
+            new NetworkOptions(),
+            NullLogger<SwarmWindowsProxyNlbService>.Instance);
+
+        var spec = new WindowsNlbRouteSpec(
+            ServerId: "srv-aska-01",
+            ServiceName: "aska-window-srv",
+            AgentHost: rawAgentHost,
+            Ports: [new WindowsNlbPortForward(7777, 7777, "udp")]);
+
+        var config = service.BuildNginxStreamConfig(spec);
+
+        Assert.Contains($"proxy_pass {expectedNginxHost}:7777;", config);
+        Assert.DoesNotContain("http://", config);
+        Assert.DoesNotContain("https://", config);
+        Assert.DoesNotContain(":5180", config);
     }
 }

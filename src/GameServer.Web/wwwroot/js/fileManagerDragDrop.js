@@ -93,6 +93,14 @@ window.gameServerFileDragDrop = (function () {
             }
         }
 
+        if (entries.length > 0 || collected.length > 0) {
+            try {
+                await dotNetRef.invokeMethodAsync('OnDropPreparing', 'Scanning dropped files...');
+            } catch {
+                // Best effort; older components or disconnected circuits may ignore this.
+            }
+        }
+
         for (const entry of entries) {
             try {
                 await walkEntry(entry, entry.name, collected);
@@ -118,14 +126,14 @@ window.gameServerFileDragDrop = (function () {
                 }
             } catch (err) {
                 console.error('OnFilesDropped failed', err);
-                if (batchStarted) {
-                    try { await dotNetRef.invokeMethodAsync('OnDropBatchCancel'); } catch { }
-                }
+                try { await dotNetRef.invokeMethodAsync('OnDropBatchCancel'); } catch { }
                 // Clean up any leftover file references on failure.
                 for (const item of collected) {
                     if (item.id) fileStore.delete(item.id);
                 }
             }
+        } else if (entries.length > 0) {
+            try { await dotNetRef.invokeMethodAsync('OnDropBatchCancel'); } catch { }
         }
     }
 

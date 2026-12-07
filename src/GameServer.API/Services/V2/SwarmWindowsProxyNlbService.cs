@@ -82,7 +82,7 @@ public sealed partial class SwarmWindowsProxyNlbService(
         foreach (var port in udpPorts)
         {
             sb.AppendLine("    server {");
-            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"        listen {port.NlbPort} udp;"));
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"        listen {port.NlbPort} udp reuseport;"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"        proxy_pass {host}:{port.TargetPort};"));
             sb.AppendLine("        proxy_timeout 120s;");
             sb.AppendLine("    }");
@@ -131,7 +131,8 @@ public sealed partial class SwarmWindowsProxyNlbService(
         }
 
         var proxyServiceName = GetProxyServiceName(spec.ServerId);
-        var normalizedSpec = spec with { Ports = validPorts };
+        var normalizedHost = FormatHost(spec.AgentHost);
+        var normalizedSpec = spec with { AgentHost = normalizedHost, Ports = validPorts };
         var nginxConf = BuildNginxStreamConfig(normalizedSpec);
         var desiredSpec = BuildProxyServiceSpec(proxyServiceName, normalizedSpec, nginxConf, portKeys);
 
@@ -152,7 +153,7 @@ public sealed partial class SwarmWindowsProxyNlbService(
                 proxyServiceName,
                 spec.ServerId,
                 validPorts.Count,
-                spec.AgentHost);
+                normalizedHost);
         }
         else if (IsProxySpecEquivalent(existing.Spec, desiredSpec))
         {
@@ -178,7 +179,7 @@ public sealed partial class SwarmWindowsProxyNlbService(
                 proxyServiceName,
                 spec.ServerId,
                 validPorts.Count,
-                spec.AgentHost);
+                normalizedHost);
         }
 
         _activeRoutes[spec.ServerId] = portKeys;
@@ -365,15 +366,34 @@ public sealed partial class SwarmWindowsProxyNlbService(
         return existingPorts.SequenceEqual(desiredPorts, StringComparer.OrdinalIgnoreCase);
     }
 
-    private static string FormatHost(string host)
+    internal static string FormatHost(string host)
     {
         var trimmed = host.Trim();
-        if (trimmed.Contains(':') && !trimmed.StartsWith('['))
+
+        // Extract bare host when given a full URI such as "http://192.168.54.130:5180" or "http://[::1]:5180".
+        if (trimmed.Contains("://", StringComparison.Ordinal) &&
+            Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri) &&
+            !string.IsNullOrWhiteSpace(absoluteUri.Host))
         {
-            return $"[{trimmed}]";
+            trimmed = absoluteUri.Host;
+        }
+        else if (Uri.TryCreate($"tcp://{trimmed}", UriKind.Absolute, out var authorityUri) &&
+                 !string.IsNullOrWhiteSpace(authorityUri.Host))
+        {
+            // Handles "host:port", "[ipv6]:port", or bare IPv4/IPv6/hostname cleanly.
+            trimmed = authorityUri.Host;
         }
 
-        return trimmed;
+        // Uri.Host returns IPv6 literals already bracketed (e.g. "[fd00::10]") on .NET,
+        // or unbracketed if parsed directly; normalize IPv6 literals to bracketed form for nginx upstream.
+        var unbracketed = trimmed.Trim('[', ']');
+        if (System.Net.IPAddress.TryParse(unbracketed, out var ip) &&
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            return $"[{unbracketed}]";
+        }
+
+        return unbracketed;
     }
 
     private static string SanitizeIdentifier(string value)

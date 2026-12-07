@@ -1091,7 +1091,7 @@ public sealed class GameServerDeploymentService(
             var routeSpec = new WindowsNlbRouteSpec(
                 ServerId: server.ServerId,
                 ServiceName: string.IsNullOrWhiteSpace(server.ServiceName) ? $"{gameType.Key}-{server.ServerId}" : server.ServiceName,
-                AgentHost: winAgent.InternalUrl,
+                AgentHost: SwarmWindowsProxyNlbService.FormatHost(winAgent.InternalUrl),
                 Ports: forwards);
 
             await traefikWindowsNlbService.ApplyRouteAsync(routeSpec, cancellationToken).ConfigureAwait(false);

@@ -14,42 +14,92 @@
 @implements IAsyncDisposable
 
 <div class="file-manager-container" @ref="containerRef">
-    @if (activeUploads.Count > 0)
+    @if (HasUploadActivity)
     {
         <div class="mb-3 border rounded p-2 bg-light file-manager-upload-panel">
             <div class="d-flex justify-content-between align-items-center mb-2">
-                <strong>
-                    Uploads (@activeUploads.Count(u => u.IsComplete) / @activeUploads.Count)
-                </strong>
-                @if (activeUploads.All(u => u.IsComplete || u.Error is not null))
+                <div class="d-flex align-items-center gap-2">
+                    @if (IsUploadRunning)
+                    {
+                        <RadzenProgressBarCircular Size="ProgressBarCircularSize.ExtraSmall"
+                                                   Mode="ProgressBarMode.Indeterminate"
+                                                   ShowValue="false" />
+                    }
+                    <strong>
+                        @if (isPreparingUpload)
+                        {
+                            @preparingUploadStatus
+                            @if (totalUploadCount > 0)
+                            {
+                                <span class="text-muted fw-normal ms-1">(@completedUploadCount / @totalUploadCount)</span>
+                            }
+                        }
+                        else
+                        {
+                            <span>Uploads (@completedUploadCount / @totalUploadCount)</span>
+                            @if (failedUploadCount > 0)
+                            {
+                                <span class="text-danger ms-2">(@failedUploadCount failed)</span>
+                            }
+                        }
+                    </strong>
+                </div>
+                @if (!IsUploadRunning)
                 {
                     <RadzenButton Text="Clear"
                                   ButtonStyle="ButtonStyle.Light"
                                   Size="ButtonSize.ExtraSmall"
-                                  Click="@(() => { activeUploads.Clear(); StateHasChanged(); })" />
+                                  Click="@ClearUploads" />
                 }
             </div>
-            @foreach (var prog in activeUploads)
+            @if (totalUploadCount > 0)
             {
-                <div class="mb-2">
-                    <div class="d-flex justify-content-between small">
-                        <span title="@prog.FileName">@prog.FileName</span>
-                        <span>
-                            @if (prog.Error is not null)
+                <RadzenProgressBar Value="@OverallUploadPercent"
+                                   Max="100"
+                                   ShowValue="false"
+                                   Style="height: 6px;"
+                                   class="mb-2" />
+            }
+            @if (activeUploads.Count > 0)
+            {
+                var visibleUploads = activeUploads
+                    .OrderByDescending(u => u.IsUploading)
+                    .ThenByDescending(u => u.Error is not null)
+                    .Take(MaxVisibleUploadItems)
+                    .ToList();
+                var hiddenCount = activeUploads.Count - visibleUploads.Count;
+
+                <div style="max-height: 220px; overflow-y: auto;">
+                    @foreach (var prog in visibleUploads)
+                    {
+                        <div class="mb-1">
+                            <div class="d-flex justify-content-between small">
+                                <span class="text-truncate me-2" title="@prog.FileName">@prog.FileName</span>
+                                <span class="text-nowrap">
+                                    @if (prog.Error is not null)
+                                    {
+                                        <span class="text-danger">@prog.Error</span>
+                                    }
+                                    else if (prog.IsUploading)
+                                    {
+                                        <span class="text-primary">Uploading...</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">Queued</span>
+                                    }
+                                </span>
+                            </div>
+                            @if (prog.IsUploading)
                             {
-                                <span class="text-danger">@prog.Error</span>
+                                <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" ShowValue="false" Style="height: 4px;" />
                             }
-                            else if (prog.IsComplete)
-                            {
-                                <span class="text-success">Done</span>
-                            }
-                            else
-                            {
-                                <span>Uploading...</span>
-                            }
-                        </span>
-                    </div>
-                    <RadzenProgressBar Value="@(prog.IsComplete ? 100 : 50)" Max="100" ShowValue="false" Style="height: 4px;" />
+                        </div>
+                    }
+                    @if (hiddenCount > 0)
+                    {
+                        <div class="small text-muted mt-1">... and @hiddenCount more queued</div>
+                    }
                 </div>
             }
         </div>
@@ -299,6 +349,30 @@
     private DotNetObjectReference<ServerFileManager>? dotNetRef;
     private bool dropZoneAttached;
     private readonly List<UploadProgress> activeUploads = [];
+    private bool isPreparingUpload;
+    private string preparingUploadStatus = string.Empty;
+    private int totalUploadCount;
+    private int completedUploadCount;
+    private int failedUploadCount;
+    private const int MaxVisibleUploadItems = 15;
+    private const int MaxConcurrentUploads = 4;
+
+    private bool HasUploadActivity => isPreparingUpload || totalUploadCount > 0 || activeUploads.Count > 0;
+    private bool IsUploadRunning => isPreparingUpload || activeUploads.Any(u => !u.IsComplete && u.Error is null);
+    private double OverallUploadPercent => totalUploadCount > 0
+        ? Math.Min(100.0, (completedUploadCount + failedUploadCount) * 100.0 / totalUploadCount)
+        : 0.0;
+
+    private void ClearUploads()
+    {
+        activeUploads.Clear();
+        totalUploadCount = 0;
+        completedUploadCount = 0;
+        failedUploadCount = 0;
+        isPreparingUpload = false;
+        preparingUploadStatus = string.Empty;
+        StateHasChanged();
+    }
 
     public sealed class DroppedItem
     {
@@ -362,11 +436,16 @@
         Interlocked.Increment(ref listingCacheWrites);
     }
 
-    private string BuildListingCachePrefixForCurrentVolume()
+    private string BuildListingCachePrefixForVolume(string? volumePath)
     {
         return string.Join('|',
             (ServerId ?? string.Empty).Trim(),
-            (selectedVolumePath ?? string.Empty).Trim()) + "|";
+            (volumePath ?? string.Empty).Trim()) + "|";
+    }
+
+    private string BuildListingCachePrefixForCurrentVolume()
+    {
+        return BuildListingCachePrefixForVolume(selectedVolumePath);
     }
 
     private void InvalidateListingCacheByPrefix(string prefix)
@@ -417,10 +496,15 @@
         }
     }
 
+    private void InvalidateListingCacheForVolume(string? volumePath)
+    {
+        var prefix = BuildListingCachePrefixForVolume(volumePath);
+        InvalidateListingCacheByPrefix(prefix);
+    }
+
     private void InvalidateListingCacheForCurrentVolume()
     {
-        var prefix = BuildListingCachePrefixForCurrentVolume();
-        InvalidateListingCacheByPrefix(prefix);
+        InvalidateListingCacheForVolume(selectedVolumePath);
     }
 
     private async Task RefreshCurrentDirectoryAsync()
@@ -510,14 +594,24 @@
     private readonly List<DroppedItem> pendingDropBatch = [];
 
     [JSInvokable]
-    public Task OnDropBatchStart(int totalCount)
+    public async Task OnDropPreparing(string? status = null)
+    {
+        isPreparingUpload = true;
+        preparingUploadStatus = string.IsNullOrWhiteSpace(status) ? "Preparing upload..." : status;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnDropBatchStart(int totalCount)
     {
         pendingDropBatch.Clear();
         if (totalCount > 0)
         {
             pendingDropBatch.EnsureCapacity(totalCount);
         }
-        return Task.CompletedTask;
+        isPreparingUpload = true;
+        preparingUploadStatus = $"Receiving {totalCount} dropped item(s)...";
+        await InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
@@ -539,10 +633,12 @@
     }
 
     [JSInvokable]
-    public Task OnDropBatchCancel()
+    public async Task OnDropBatchCancel()
     {
         pendingDropBatch.Clear();
-        return Task.CompletedTask;
+        isPreparingUpload = false;
+        preparingUploadStatus = string.Empty;
+        await InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
@@ -550,79 +646,164 @@
     {
         if (string.IsNullOrWhiteSpace(ServerId) || string.IsNullOrWhiteSpace(selectedVolumePath) || items.Count == 0)
         {
+            isPreparingUpload = false;
+            preparingUploadStatus = string.Empty;
             // Release any files JS is holding for us so we don't leak.
             foreach (var it in items.Where(i => !string.IsNullOrEmpty(i.Id)))
             {
                 try { await JSRuntime.InvokeVoidAsync("gameServerFileDragDrop.releaseFile", it.Id); } catch { }
             }
+            await InvokeAsync(StateHasChanged);
             return;
         }
 
-        // Directories first (sorted shallow-to-deep) so parent paths exist before files are uploaded.
-        var directories = items
-            .Where(i => i.IsDirectory)
-            .OrderBy(i => i.RelativePath.Count(c => c == '/'))
-            .ToList();
+        var dropVolumePath = selectedVolumePath!;
+        var dropBaseSubPath = currentSubPath;
 
-        foreach (var dir in directories)
+        try
         {
-            try
-            {
-                var targetPath = CombineSubPath(currentSubPath, dir.RelativePath);
-                await FilesApi.CreateDirectoryAsync(ServerId!, selectedVolumePath!, targetPath);
-            }
-            catch (Exception ex)
-            {
-                NotificationService.NotifyTimed(NotificationSeverity.Warning, "Folder Create Failed", $"{dir.RelativePath}: {ex.Message}");
-            }
-        }
+            // Directories first (grouped by depth shallow-to-deep, parallelized within each depth level)
+            // so parent paths always exist before child directories and files are uploaded.
+            var directories = items
+                .Where(i => i.IsDirectory)
+                .OrderBy(i => i.RelativePath.Count(c => c == '/'))
+                .ToList();
 
-        var fileItems = items.Where(i => !i.IsDirectory).ToList();
-        foreach (var descriptor in fileItems)
-        {
-            var progress = new UploadProgress { FileName = descriptor.RelativePath, TotalBytes = descriptor.Size };
-            activeUploads.Add(progress);
-        }
-        await InvokeAsync(StateHasChanged);
-
-        for (int i = 0; i < fileItems.Count; i++)
-        {
-            var descriptor = fileItems[i];
-            var progress = activeUploads[activeUploads.Count - fileItems.Count + i];
-            IJSStreamReference? streamRef = null;
-            try
+            if (directories.Count > 0)
             {
-                streamRef = await JSRuntime.InvokeAsync<IJSStreamReference>("gameServerFileDragDrop.getFileStream", descriptor.Id);
-                await using var stream = await streamRef.OpenReadStreamAsync(maxAllowedSize: 100L * 1024 * 1024);
-
-                // The parent directory of the file within the current volume subpath.
-                var parentRel = GetParentPath(descriptor.RelativePath);
-                var targetSubPath = CombineSubPath(currentSubPath, parentRel);
-
-                await FilesApi.UploadAsync(ServerId!, selectedVolumePath!, targetSubPath, descriptor.Name, stream);
-                progress.UploadedBytes = descriptor.Size;
-                progress.IsComplete = true;
-            }
-            catch (Exception ex)
-            {
-                Logger.LogError(ex, "Drag-and-drop upload failed for '{FileName}' on server '{ServerId}'", descriptor.RelativePath, ServerId);
-                progress.Error = ex.Message;
-            }
-            finally
-            {
-                try { await JSRuntime.InvokeVoidAsync("gameServerFileDragDrop.releaseFile", descriptor.Id); } catch { }
+                isPreparingUpload = true;
+                var createdDirs = 0;
+                preparingUploadStatus = $"Creating folders (0 / {directories.Count})...";
                 await InvokeAsync(StateHasChanged);
+
+                using var dirThrottle = new SemaphoreSlim(MaxConcurrentUploads, MaxConcurrentUploads);
+                foreach (var depthGroup in directories.GroupBy(i => i.RelativePath.Count(c => c == '/')).OrderBy(g => g.Key))
+                {
+                    var dirTasks = depthGroup.Select(async dir =>
+                    {
+                        await dirThrottle.WaitAsync();
+                        try
+                        {
+                            var targetPath = CombineSubPath(dropBaseSubPath, dir.RelativePath);
+                            await FilesApi.CreateDirectoryAsync(ServerId!, dropVolumePath, targetPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            await InvokeAsync(() =>
+                                NotificationService.NotifyTimed(NotificationSeverity.Warning, "Folder Create Failed", $"{dir.RelativePath}: {ex.Message}"));
+                        }
+                        finally
+                        {
+                            dirThrottle.Release();
+                            var done = Interlocked.Increment(ref createdDirs);
+                            if (done == 1 || done % 5 == 0 || done == directories.Count)
+                            {
+                                await InvokeAsync(() =>
+                                {
+                                    preparingUploadStatus = $"Creating folders ({done} / {directories.Count})...";
+                                    StateHasChanged();
+                                });
+                            }
+                        }
+                    });
+
+                    await Task.WhenAll(dirTasks);
+                }
+
+                // Invalidate cache as soon as folders are created so newly uploaded folders are immediately browsable.
+                InvalidateListingCacheForVolume(dropVolumePath);
             }
+
+            var fileItems = items.Where(i => !i.IsDirectory).ToList();
+            var batchProgress = new List<UploadProgress>(fileItems.Count);
+            foreach (var descriptor in fileItems)
+            {
+                var progress = new UploadProgress { FileName = descriptor.RelativePath, TotalBytes = descriptor.Size };
+                batchProgress.Add(progress);
+                activeUploads.Add(progress);
+            }
+
+            totalUploadCount += fileItems.Count;
+            isPreparingUpload = false;
+            preparingUploadStatus = string.Empty;
+            await InvokeAsync(StateHasChanged);
+
+            var batchSucceeded = 0;
+            using var uploadThrottle = new SemaphoreSlim(MaxConcurrentUploads, MaxConcurrentUploads);
+            var uploadTasks = fileItems.Select(async (descriptor, index) =>
+            {
+                var progress = batchProgress[index];
+                await uploadThrottle.WaitAsync();
+                IJSStreamReference? streamRef = null;
+                try
+                {
+                    await InvokeAsync(() =>
+                    {
+                        progress.IsUploading = true;
+                        StateHasChanged();
+                    });
+
+                    streamRef = await JSRuntime.InvokeAsync<IJSStreamReference>("gameServerFileDragDrop.getFileStream", descriptor.Id);
+                    await using var stream = await streamRef.OpenReadStreamAsync(maxAllowedSize: 100L * 1024 * 1024);
+
+                    // The parent directory of the file within the drop's volume subpath.
+                    var parentRel = GetParentPath(descriptor.RelativePath);
+                    var targetSubPath = CombineSubPath(dropBaseSubPath, parentRel);
+
+                    await FilesApi.UploadAsync(ServerId!, dropVolumePath, targetSubPath, descriptor.Name, stream);
+
+                    Interlocked.Increment(ref batchSucceeded);
+                    await InvokeAsync(() =>
+                    {
+                        progress.UploadedBytes = descriptor.Size;
+                        progress.IsComplete = true;
+                        progress.IsUploading = false;
+                        completedUploadCount++;
+                        // Remove completed files from the visible list while preserving overall progress counts.
+                        activeUploads.Remove(progress);
+                        // Invalidate listing cache after each uploaded file so browsing folders always shows fresh files.
+                        InvalidateListingCacheForVolume(dropVolumePath);
+                        StateHasChanged();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Drag-and-drop upload failed for '{FileName}' on server '{ServerId}'", descriptor.RelativePath, ServerId);
+                    await InvokeAsync(() =>
+                    {
+                        progress.IsUploading = false;
+                        progress.Error = ex.Message;
+                        failedUploadCount++;
+                        StateHasChanged();
+                    });
+                }
+                finally
+                {
+                    if (streamRef is not null)
+                    {
+                        try { await streamRef.DisposeAsync(); } catch { }
+                    }
+                    try { await JSRuntime.InvokeVoidAsync("gameServerFileDragDrop.releaseFile", descriptor.Id); } catch { }
+                    uploadThrottle.Release();
+                }
+            });
+
+            await Task.WhenAll(uploadTasks);
+
+            NotificationService.NotifyTimed(
+                batchSucceeded == fileItems.Count ? NotificationSeverity.Success : NotificationSeverity.Warning,
+                "Upload Complete",
+                $"{batchSucceeded} of {fileItems.Count} file(s) uploaded.");
+
+            InvalidateListingCacheForVolume(dropVolumePath);
+            await LoadFilesAsync(currentPage);
         }
-
-        var succeeded = fileItems.Count(f => activeUploads.Any(u => u.FileName == f.RelativePath && u.IsComplete));
-        NotificationService.NotifyTimed(
-            succeeded == fileItems.Count ? NotificationSeverity.Success : NotificationSeverity.Warning,
-            "Upload Complete",
-            $"{succeeded} of {fileItems.Count} file(s) uploaded.");
-
-        InvalidateListingCacheForCurrentVolume();
-        await LoadFilesAsync();
+        finally
+        {
+            isPreparingUpload = false;
+            preparingUploadStatus = string.Empty;
+            await InvokeAsync(StateHasChanged);
+        }
     }
 
     private static string CombineSubPath(string basePath, string? relative)
@@ -864,6 +1045,8 @@
         }
 
         var uploadList = new List<UploadProgress>();
+        var uploadVolumePath = selectedVolumePath!;
+        var uploadSubPath = currentSubPath;
 
         await DialogService.OpenAsync("Upload Files", ds =>
             @<div>
@@ -876,16 +1059,18 @@
                             try
                             {
                                 using var stream = file.OpenReadStream(maxAllowedSize: 100 * 1024 * 1024);
-                                await FilesApi.UploadAsync(ServerId!, selectedVolumePath!, currentSubPath, file.Name, stream);
+                                await FilesApi.UploadAsync(ServerId!, uploadVolumePath, uploadSubPath, file.Name, stream);
                                 progress.UploadedBytes = file.Size;
                                 progress.IsComplete = true;
+                                InvalidateListingCacheForVolume(uploadVolumePath);
                             }
                             catch (Exception ex)
                             {
                                 progress.Error = ex.Message;
                             }
                         }
-                        await LoadFilesAsync();
+                        InvalidateListingCacheForVolume(uploadVolumePath);
+                        await LoadFilesAsync(currentPage);
                     })" multiple />
                 </div>
 

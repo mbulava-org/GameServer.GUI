@@ -36,6 +36,8 @@ public sealed class UploadProgress
 
     public long UploadedBytes { get; set; }
 
+    public bool IsUploading { get; set; }
+
     public bool IsComplete { get; set; }
 
     public string? Error { get; set; }
