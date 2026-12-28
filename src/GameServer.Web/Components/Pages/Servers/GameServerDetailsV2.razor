@@ -75,7 +75,14 @@
                     <h2 class="mb-1">@server.Name</h2>
                     <div class="d-flex align-items-center gap-2 flex-wrap">
                         <RadzenBadge BadgeStyle="@GetStatusBadgeStyle(server.Status)" Text="@GetStatusText(server.Status)" />
-                        @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
+                        @if (string.Equals(server.Status, "Initialization Error", StringComparison.OrdinalIgnoreCase))
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" ShowIcon="true" AllowClose="false">
+                <strong>Initialization Error:</strong> This server entered a restart loop before becoming available, so its Docker service was terminated to prevent repeated downloads and restarts. Review the GameType healthcheck start period or server configuration, then click <strong>Start</strong> or <strong>Update Service</strong>.
+            </RadzenAlert>
+        }
+
+        @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
                         {
                             <RadzenBadge BadgeStyle="BadgeStyle.Warning" Text="Update Available" Icon="upgrade" title="A newer container image release/digest is available from the source repository." />
                         }
@@ -83,7 +90,14 @@
                 </div>
             </div>
             <div class="d-flex gap-2 flex-wrap align-items-center">
-                @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
+                @if (string.Equals(server.Status, "Initialization Error", StringComparison.OrdinalIgnoreCase))
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" ShowIcon="true" AllowClose="false">
+                <strong>Initialization Error:</strong> This server entered a restart loop before becoming available, so its Docker service was terminated to prevent repeated downloads and restarts. Review the GameType healthcheck start period or server configuration, then click <strong>Start</strong> or <strong>Update Service</strong>.
+            </RadzenAlert>
+        }
+
+        @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
                 {
                     <RadzenButton Text="Update Container"
                                   Icon="upgrade"
@@ -99,7 +113,7 @@
                 <RadzenButton Text="Stop"
                               Icon="stop"
                               ButtonStyle="ButtonStyle.Warning"
-                              Disabled="@(string.Equals(server.Status, "Stopped", StringComparison.OrdinalIgnoreCase))"
+                              Disabled="@(string.Equals(server.Status, "Stopped", StringComparison.OrdinalIgnoreCase) || string.Equals(server.Status, "Initialization Error", StringComparison.OrdinalIgnoreCase))"
                               Click="@StopServiceAsync" />
                 <RadzenButton Text="Restart"
                               Icon="restart_alt"
@@ -144,7 +158,14 @@
                     {
                         <div><strong>Image:</strong> <code>@server.RevisionImageReference:@(!string.IsNullOrWhiteSpace(server.RevisionVersionTag) ? server.RevisionVersionTag : "latest")</code></div>
                     }
-                    @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
+                    @if (string.Equals(server.Status, "Initialization Error", StringComparison.OrdinalIgnoreCase))
+        {
+            <RadzenAlert AlertStyle="AlertStyle.Danger" Variant="Variant.Flat" Shade="Shade.Lighter" ShowIcon="true" AllowClose="false">
+                <strong>Initialization Error:</strong> This server entered a restart loop before becoming available, so its Docker service was terminated to prevent repeated downloads and restarts. Review the GameType healthcheck start period or server configuration, then click <strong>Start</strong> or <strong>Update Service</strong>.
+            </RadzenAlert>
+        }
+
+        @if (server.IsUpdateAvailable || imageUpdateStatus?.IsUpdateAvailable == true)
                     {
                         <div class="mt-2 p-2 rounded" style="background: rgba(var(--rz-warning-rgb, 255, 193, 7), 0.15); border: 1px solid var(--rz-warning);">
                             <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
@@ -1001,12 +1022,12 @@
 
     private static BadgeStyle GetStatusBadgeStyle(string? status)
     {
-        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "");
+        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "");
         return normalized switch
         {
             "running" or "available" => BadgeStyle.Success,
             "preparing" or "starting" => BadgeStyle.Info,
-            "stopped" or "deleted" or "failed" => BadgeStyle.Danger,
+            "stopped" or "deleted" or "failed" or "initializationerror" => BadgeStyle.Danger,
             "stopping" or "scalingdown" => BadgeStyle.Warning,
             _ => BadgeStyle.Secondary
         };
@@ -1014,7 +1035,7 @@
 
     private static string GetStatusText(string? status)
     {
-        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "");
+        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "");
         return normalized switch
         {
             "available" => "Available",
@@ -1026,6 +1047,7 @@
             "failed" => "Failed",
             "deleted" => "Deleted",
             "scalingdown" => "Scaling Down",
+            "initializationerror" => "Initialization Error",
             _ => string.IsNullOrWhiteSpace(status) ? "Unknown" : status
         };
     }

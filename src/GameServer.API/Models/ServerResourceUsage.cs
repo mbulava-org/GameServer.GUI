@@ -21,6 +21,7 @@ namespace GameServer.API.Models
         public int DesiredReplicas { get; set; }
         public int RunningReplicas { get; set; }
         public int FailedTasks { get; set; }
+        public int RecentRestartTaskCount { get; set; }
         public int PendingTasks { get; set; }
         public int PreparingTasks { get; set; }
         public int StartingTasks { get; set; }

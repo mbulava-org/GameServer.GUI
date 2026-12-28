@@ -214,6 +214,27 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
 
             var latestTask = tasks.OrderByDescending(t => t.UpdatedAt ?? t.CreatedAt).FirstOrDefault();
 
+            var desiredReplicas = (int)(service.Spec?.Mode?.Replicated?.Replicas ?? 0);
+            var recentRestartTaskCount = 0;
+            if (desiredReplicas > 0)
+            {
+                var allServiceTasks = await _serviceOperations.ListTasksAsync(
+                    new TasksListParameters
+                    {
+                        Filters = new Dictionary<string, IDictionary<string, bool>>
+                        {
+                            ["service"] = new Dictionary<string, bool> { [service.ID] = true }
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
+
+                recentRestartTaskCount = CountRecentRestartTasks(
+                    allServiceTasks,
+                    service.CreatedAt,
+                    DateTime.UtcNow,
+                    RestartLoopWindow);
+            }
+
             var usage = new ServerResourceUsage
             {
                 ServerId = serverId,
@@ -222,12 +243,13 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
                 ServiceCreatedAt = service.CreatedAt,
                 ServiceUpdatedAt = service.UpdatedAt,
                 ServiceVersion = service.Version?.Index ?? 0,
-                DesiredReplicas = (int)(service.Spec?.Mode?.Replicated?.Replicas ?? 0),
+                DesiredReplicas = desiredReplicas,
                 RunningReplicas = runningTasks.Count,
                 PreparingTasks = preparingTasks,
                 StartingTasks = startingTasks,
                 PendingTasks = pendingTasks,
                 FailedTasks = failedTasks,
+                RecentRestartTaskCount = recentRestartTaskCount,
                 TaskCount = tasks.Count,
                 TaskIds = tasks.Select(t => t.ID ?? string.Empty).ToList(),
                 ContainerIds = targetContainerIds,
@@ -262,6 +284,42 @@ public sealed class ServerResourceMonitor : IServerResourceMonitor
             _logger.LogError(ex, "Error getting resource snapshot for server {ServerId}", serverId);
             return null;
         }
+    }
+
+    private static readonly TimeSpan RestartLoopWindow = TimeSpan.FromMinutes(20);
+
+    internal static int CountRecentRestartTasks(
+        IEnumerable<TaskResponse>? allTasks,
+        DateTime? serviceCreatedAt,
+        DateTime utcNow,
+        TimeSpan window)
+    {
+        if (allTasks is null)
+        {
+            return 0;
+        }
+
+        var windowStart = utcNow - window;
+        var effectiveCutoff = serviceCreatedAt.HasValue && serviceCreatedAt.Value > windowStart
+            ? serviceCreatedAt.Value
+            : windowStart;
+
+        return allTasks.Count(t =>
+        {
+            var isRestartOrFailure = t.Status?.State is TaskState.Failed
+                or TaskState.Rejected
+                or TaskState.Orphaned
+                or TaskState.Shutdown
+                or TaskState.Complete;
+
+            if (!isRestartOrFailure)
+            {
+                return false;
+            }
+
+            var taskTimestamp = t.UpdatedAt ?? t.CreatedAt;
+            return taskTimestamp.HasValue && taskTimestamp.Value >= effectiveCutoff;
+        });
     }
 
     private async Task TryAttachRealTimeStatsAsync(
