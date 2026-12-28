@@ -354,12 +354,12 @@
             return BadgeStyle.Danger;
         }
 
-        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "");
+        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "");
         return normalized switch
         {
             "running" or "available" => BadgeStyle.Success,
             "preparing" or "starting" => BadgeStyle.Info,
-            "stopped" or "deleted" or "failed" => BadgeStyle.Danger,
+            "stopped" or "deleted" or "failed" or "initializationerror" => BadgeStyle.Danger,
             "stopping" or "scalingdown" => BadgeStyle.Warning,
             _ => BadgeStyle.Secondary
         };
@@ -372,7 +372,7 @@
             return "Deleted";
         }
 
-        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "");
+        var normalized = status?.Trim().ToLowerInvariant().Replace("-", "").Replace(" ", "");
         return normalized switch
         {
             "running" => "Running",
@@ -384,6 +384,7 @@
             "failed" => "Failed",
             "deleted" => "Deleted",
             "scalingdown" => "Scaling Down",
+            "initializationerror" => "Initialization Error",
             _ => string.IsNullOrWhiteSpace(status) ? "Unknown" : status
         };
     }

@@ -30,7 +30,7 @@ public sealed class GameServerDeploymentService(
     INodeAgentDiscovery? nodeAgentDiscovery = null,
     ITraefikWindowsNlbService? traefikWindowsNlbService = null,
     ISwarmPortAvailabilityService? swarmPortAvailabilityService = null,
-    IGameServerReadinessWatcherService? readinessWatcher = null)
+    IGameServerReadinessWatcherService? readinessWatcher = null) : IGameServerDeploymentService
 {
     /// <summary>
     /// Creates the Swarm service for a V2 GameServer and marks the server as deployed.

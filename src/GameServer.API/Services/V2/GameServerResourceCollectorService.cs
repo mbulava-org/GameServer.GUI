@@ -28,6 +28,9 @@ public sealed class GameServerResourceCollectorService : BackgroundService, IGam
     private readonly TimeSpan _flushInterval = TimeSpan.FromSeconds(15);
     private const int MaxBatchSize = 100;
 
+    public const string InitializationErrorStatus = "Initialization Error";
+    public const int RestartLoopThreshold = 3;
+
     public GameServerResourceCollectorService(
         IServiceProvider serviceProvider,
         IDatabaseReadinessGate readinessGate,
@@ -194,6 +197,40 @@ public sealed class GameServerResourceCollectorService : BackgroundService, IGam
                     var server = await serverRepo.GetByServerIdAsync(serverId).ConfigureAwait(false);
                     if (server != null)
                     {
+                        if (string.Equals(server.Status, InitializationErrorStatus, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _readinessWatcher.ResetReadiness(serverId);
+                            _cachedUsage.TryRemove(serverId, out _);
+                            return;
+                        }
+
+                        var isAvailable = _readinessWatcher.IsServerReady(serverId)
+                            || string.Equals(server.Status, "Available", StringComparison.OrdinalIgnoreCase);
+
+                        if (!isAvailable
+                            && !string.Equals(server.Status, "Stopped", StringComparison.OrdinalIgnoreCase)
+                            && usage.DesiredReplicas > 0
+                            && usage.RecentRestartTaskCount >= RestartLoopThreshold)
+                        {
+                            _logger.LogWarning(
+                                "Restart loop detected for GameServer {ServerId} ({ServiceId}): {RestartCount} failed/restarted tasks within 20 minutes before becoming Available. Terminating Docker service and marking status as '{ErrorStatus}'.",
+                                serverId,
+                                usage.ServiceId,
+                                usage.RecentRestartTaskCount,
+                                InitializationErrorStatus);
+
+                            var deploymentService = scope.ServiceProvider.GetService<IGameServerDeploymentService>();
+                            if (deploymentService is not null)
+                            {
+                                await deploymentService.RemoveAsync(serverId, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            _readinessWatcher.ResetReadiness(serverId);
+                            _cachedUsage.TryRemove(serverId, out _);
+                            await serverRepo.UpdateStatusAsync(serverId, InitializationErrorStatus).ConfigureAwait(false);
+                            return;
+                        }
+
                         var targetStatus = usage.ServiceStatus;
                         if (string.Equals(usage.ServiceStatus, "Running", StringComparison.OrdinalIgnoreCase))
                         {

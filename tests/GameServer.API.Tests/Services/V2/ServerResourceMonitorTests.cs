@@ -190,4 +190,25 @@ public class ServerResourceMonitorTests
         Assert.Single(snapshot.ContainerIds);
         Assert.Equal("container-start-abc123", snapshot.ContainerIds[0]);
     }
+
+    [Fact]
+    public void CountRecentRestartTasks_ShouldCountOnlyRecentTerminatedOrFailedTasksAfterServiceCreation()
+    {
+        var now = new DateTime(2026, 12, 28, 12, 0, 0, DateTimeKind.Utc);
+        var serviceCreatedAt = now.AddMinutes(-15);
+        var window = TimeSpan.FromMinutes(20);
+
+        var tasks = new List<TaskResponse>
+        {
+            new() { ID = "t1", UpdatedAt = now.AddMinutes(-10), Status = new global::Docker.DotNet.Models.TaskStatus { State = TaskState.Failed } },
+            new() { ID = "t2", UpdatedAt = now.AddMinutes(-6), Status = new global::Docker.DotNet.Models.TaskStatus { State = TaskState.Shutdown } },
+            new() { ID = "t3", CreatedAt = now.AddMinutes(-2), Status = new global::Docker.DotNet.Models.TaskStatus { State = TaskState.Complete } },
+            new() { ID = "t4-too-old", UpdatedAt = now.AddMinutes(-18), Status = new global::Docker.DotNet.Models.TaskStatus { State = TaskState.Failed } },
+            new() { ID = "t5-running", UpdatedAt = now.AddMinutes(-1), Status = new global::Docker.DotNet.Models.TaskStatus { State = TaskState.Running } }
+        };
+
+        var count = ServerResourceMonitor.CountRecentRestartTasks(tasks, serviceCreatedAt, now, window);
+
+        Assert.Equal(3, count);
+    }
 }
